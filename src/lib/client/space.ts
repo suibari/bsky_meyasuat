@@ -103,6 +103,20 @@ async function publicCall(baseUrl: string, method: string, opts: CallOpts = {}):
 	return ensureOk(method, res);
 }
 
+/**
+ * 本人のPDSが Spaces を実装しているか。listSpaces が未実装の応答なら未対応とみなす。
+ * 認可やネットワークの失敗は判断できないので投げる。
+ */
+export async function probeSpacesSupport(auth: SpaceAuth): Promise<boolean> {
+	try {
+		await authedCall(auth, 'com.atproto.space.listSpaces', { query: { limit: '1' } });
+		return true;
+	} catch (e) {
+		if (isSpacesUnsupportedError(e)) return false;
+		throw e;
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 書き込み(本人のPDS)
 // ---------------------------------------------------------------------------

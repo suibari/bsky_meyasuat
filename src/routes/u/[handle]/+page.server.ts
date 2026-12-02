@@ -52,6 +52,7 @@ export const load: PageServerLoad = async ({ params, platform, url }) => {
 			avatarUrl: user.avatarUrl,
 			boxName: user.boxName,
 			requireNamedEnabled: user.requireNamedEnabled,
+			inbox: user.inbox,
 			ogVersion: user.ogVersion
 		},
 		appUrl,

@@ -7,6 +7,8 @@
 	import Spinner from '$lib/components/Spinner.svelte';
 	import { deleteRecordOnPds } from '$lib/client/oauthClient.js';
 	import { ogImageUrl, pageShareUrl } from '$lib/utils/share.js';
+	import { env as publicEnv } from '$env/dynamic/public';
+	import { filterSpaceItems, type SpaceInboxItem, type SpaceInboxSession } from '$lib/client/inbox.js';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -64,9 +66,84 @@
 		};
 	});
 
+	// 非公開の受信箱(space)。読むのは箱主のブラウザだけ(docs/atproto-spaces.md 2.5.4)
+	type SpaceStatus = 'off' | 'loading' | 'ready' | 'needs-scope' | 'error';
+	let spaceStatus = $state<SpaceStatus>('off');
+	let spaceItems = $state<SpaceInboxItem[]>([]);
+	let spaceSession: SpaceInboxSession | null = null;
+
+	onMount(() => {
+		if (data.user?.inbox === 'space') void loadSpaceInbox();
+	});
+
+	async function loadSpaceInbox() {
+		const user = data.user;
+		if (!user) return;
+		spaceStatus = 'loading';
+		try {
+			const { SpaceInboxSession } = await import('$lib/client/inbox.js');
+			spaceSession = await SpaceInboxSession.open(data.appUrl, user.did, { plcUrl: publicEnv.PUBLIC_PLC_URL || undefined });
+			if (!spaceSession) {
+				spaceStatus = 'needs-scope';
+				return;
+			}
+			spaceItems = await spaceSession.load();
+			spaceStatus = 'ready';
+		} catch (e) {
+			console.error('Failed to load private inbox', e);
+			spaceStatus = 'error';
+		}
+	}
+
+	async function grantSpaceScope() {
+		const user = data.user;
+		if (!user) return;
+		const { startSignIn } = await import('$lib/client/oauthClient.js');
+		await startSignIn(data.appUrl, user.did, { state: '/dashboard', withSpace: true });
+	}
+
+	function updateSpaceItem(id: string, patch: Partial<SpaceInboxItem>) {
+		spaceItems = spaceItems.map((q) => (q.messageId === id ? { ...q, ...patch } : q));
+	}
+
+	function findSpaceItem(id: string): SpaceInboxItem | undefined {
+		return spaceItems.find((q) => q.messageId === id);
+	}
+
+	// DB 由来のメッセージと受信箱の質問を、同じ形で新しい順に並べる
+	function withSpace(messages: Awaited<PageData['messages']>) {
+		const tab = data.tab;
+		if (tab !== 'unread' && tab !== 'read') return messages.map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
+		const spaceRows = filterSpaceItems(spaceItems, tab).map((q) => ({
+			id: q.messageId,
+			body: q.text,
+			sender: q.sender,
+			creator: null,
+			imageUrls: q.imageUrls,
+			createdAt: q.createdAt,
+			isRead: q.state.read === true,
+			answer: null,
+			answeredAt: null,
+			senderDid: q.senderDid,
+			questionRecordUri: null,
+			answerRecordUri: null,
+			space: q as SpaceInboxItem | null
+		}));
+		const dbRows = messages.map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
+		return [...spaceRows, ...dbRows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+	}
+
+	const spaceUnreadCount = $derived(filterSpaceItems(spaceItems, 'unread').length);
+
 	const MAX_CHARS = 10000;
 
-	const sharingMessage = $derived(resolvedMessages.find((m) => m.id === sharingMessageId));
+	const sharingMessage = $derived.by(() => {
+		const fromDb = resolvedMessages.find((m) => m.id === sharingMessageId);
+		if (fromDb) return { body: fromDb.body, answer: fromDb.answer };
+		const fromSpace = sharingMessageId ? findSpaceItem(sharingMessageId) : undefined;
+		return fromSpace ? { body: fromSpace.text, answer: lastSpaceAnswer } : undefined;
+	});
+	let lastSpaceAnswer = $state<string | null>(null);
 	const sharingMessageTitle = $derived(
 		sharingMessage ? (sharingMessage.body.length > 30 ? sharingMessage.body.slice(0, 30) + '…' : sharingMessage.body) : ''
 	);
@@ -84,11 +161,21 @@
 	}
 
 	async function markRead(id: string) {
+		const item = findSpaceItem(id);
+		if (item && spaceSession) {
+			updateSpaceItem(id, { state: await spaceSession.setState(item, { read: true }) });
+			return;
+		}
 		await fetch(`/api/messages/${id}/read`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ read: true }) });
 		await invalidateAll();
 	}
 
 	async function markUnread(id: string) {
+		const item = findSpaceItem(id);
+		if (item && spaceSession) {
+			updateSpaceItem(id, { state: await spaceSession.setState(item, { read: false }) });
+			return;
+		}
 		await fetch(`/api/messages/${id}/read`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ read: false }) });
 		await invalidateAll();
 	}
@@ -153,7 +240,22 @@
 
 	async function deleteAnswerOnPds(msg: any): Promise<void> {
 		if (!data.user || !msg.answerRecordUri) return;
+		const { restoreAgent, parseAtUri } = await import('$lib/client/oauthClient.js');
+		const parsed = parseAtUri(msg.answerRecordUri);
+		let answerValue: Record<string, unknown> | undefined;
+		if (parsed) {
+			const agent = await restoreAgent(data.appUrl, data.user.did);
+			answerValue = await agent.com.atproto.repo
+				.getRecord({ repo: parsed.repo, collection: parsed.collection, rkey: parsed.rkey })
+				.then((r) => r.data.value as Record<string, unknown>)
+				.catch(() => undefined);
+		}
 		await deleteRecordOnPds(data.appUrl, data.user.did, msg.answerRecordUri);
+		// 受信箱の質問への回答だったなら、質問を既読タブへ戻す
+		if (data.user.inbox === 'space') {
+			const { releaseSpaceAnswer } = await import('$lib/client/inbox.js');
+			await releaseSpaceAnswer(data.appUrl, data.user.did, answerValue, msg.id).catch((e) => console.error('Failed to release space answer', e));
+		}
 	}
 
 	async function submitReply(msg: any) {
@@ -165,6 +267,22 @@
 		}
 
 		isSubmittingReply = true;
+		if (msg.space && spaceSession) {
+			try {
+				const answer = replyText.trim();
+				const ref = await spaceSession.answer(msg.space, data.user?.handle ?? '', answer);
+				lastSpaceAnswer = answer;
+				updateSpaceItem(msg.id, { state: { ...msg.space.state, read: true, answer: ref } });
+				sharingMessageId = msg.id;
+				replyingTo = null;
+			} catch (e) {
+				console.error('Failed to answer private inbox question', e);
+				replyError = $t('message.answer_error.server');
+			} finally {
+				isSubmittingReply = false;
+			}
+			return;
+		}
 		try {
 			const res = await fetch(`/api/messages/${msg.id}/answer`, {
 				method: 'POST',
@@ -198,7 +316,10 @@
 		}
 	}
 
+	let banSenderToo = $state(false);
+
 	function confirmDelete(id: string, type: 'message' | 'question' | 'answer' = 'message') {
+		banSenderToo = false;
 		deleteTargetId = id;
 		deleteTargetType = type;
 		deleteError = null;
@@ -219,6 +340,21 @@
 	async function executeDelete() {
 		if (!deleteTargetId || isDeleting) return;
 		deleteError = null;
+		const spaceTarget = deleteTargetType === 'message' ? findSpaceItem(deleteTargetId) : undefined;
+		if (spaceTarget && spaceSession) {
+			isDeleting = true;
+			try {
+				updateSpaceItem(spaceTarget.messageId, { state: await spaceSession.setState(spaceTarget, { hidden: true }) });
+				if (banSenderToo && spaceTarget.senderDid) await spaceSession.ban(spaceTarget.senderDid);
+				deleteTargetId = null;
+			} catch (e) {
+				console.error('Failed to hide private inbox question', e);
+				deleteError = $t('dashboard.delete_error');
+			} finally {
+				isDeleting = false;
+			}
+			return;
+		}
 		const target = resolvedMessages.find((m) => m.id === deleteTargetId);
 		if (!target) {
 			deleteTargetId = null;
@@ -311,9 +447,9 @@
 		<!-- svelte-ignore block_empty -->
 		{#await data.unreadCount}
 		{:then unreadCount}
-			{#if unreadCount > 0}
+			{#if unreadCount + spaceUnreadCount > 0}
 				<span class="text-xs bg-red-600 text-white px-2.5 py-1 rounded-full font-medium">
-					{$t('dashboard.unread', { values: { count: unreadCount } })}
+					{$t('dashboard.unread', { values: { count: unreadCount + spaceUnreadCount } })}
 				</span>
 			{/if}
 		{:catch}
@@ -349,12 +485,32 @@
 		</a>
 	</div>
 
+	{#if (data.tab === 'unread' || data.tab === 'read') && spaceStatus !== 'off' && spaceStatus !== 'ready'}
+		<div class="mb-4 rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 text-sm text-slate-300 flex flex-wrap items-center gap-3">
+			{#if spaceStatus === 'loading'}
+				<Spinner class="h-4 w-4 border-primary-400 border-t-transparent" />
+				<span>{$t('dashboard.space_loading')}</span>
+			{:else if spaceStatus === 'needs-scope'}
+				<span class="flex-1">{$t('dashboard.space_needs_scope')}</span>
+				<button onclick={grantSpaceScope} class="text-xs bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-1.5 rounded-lg transition-colors">
+					{$t('dashboard.space_grant')}
+				</button>
+			{:else}
+				<span class="flex-1 text-amber-400">{$t('dashboard.space_error')}</span>
+				<button onclick={loadSpaceInbox} class="text-xs bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white px-3 py-1.5 rounded-lg transition-colors">
+					{$t('dashboard.space_retry')}
+				</button>
+			{/if}
+		</div>
+	{/if}
+
 	<div class="relative">
 		{#await data.messages}
 			<div class="flex justify-center py-16">
 				<Spinner class="h-8 w-8 border-primary-500 border-t-transparent" />
 			</div>
-		{:then messages}
+		{:then dbMessages}
+			{@const messages = withSpace(dbMessages)}
 			{#if messages.length === 0}
 				<div class="text-center py-16 text-slate-600">
 					<p class="text-4xl mb-3">📭</p>
@@ -476,7 +632,7 @@
 				</div>
 
 				<!-- ページネーション -->
-				{#if messages.length === 20}
+				{#if dbMessages.length === 20}
 					<div class="mt-6 text-center">
 						<a href="?tab={data.tab}&page={data.page + 1}" class="text-sm text-primary-400 hover:underline">
 							次のページ →
@@ -516,6 +672,12 @@
 					? $t('dashboard.delete_answer_confirm')
 					: $t('dashboard.hide_question_confirm')}
 		</p>
+		{#if deleteTargetType === 'message' && deleteTargetId && findSpaceItem(deleteTargetId)?.senderDid}
+			<label class="mb-4 flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
+				<input type="checkbox" bind:checked={banSenderToo} disabled={isDeleting} />
+				{$t('dashboard.ban_sender')}
+			</label>
+		{/if}
 		{#if deleteError}
 			<p class="mb-4 text-sm text-red-400 bg-red-950/50 rounded-lg px-3 py-2 border border-red-900/50">{deleteError}</p>
 		{/if}

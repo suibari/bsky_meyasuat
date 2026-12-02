@@ -18,6 +18,7 @@ declare global {
 				boxName: string | null;
 				colorTheme: string | null;
 				backgroundImageCid: string | null;
+				inbox: 'space' | null;
 				ogVersion: string;
 			} | null;
 			sessionId: string | null;

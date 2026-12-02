@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { t } from 'svelte-i18n';
 	import { page } from '$app/state';
 	import { Turnstile } from 'svelte-turnstile';
@@ -22,6 +23,92 @@
 	let success = $state(false);
 	let errorMsg = $state('');
 	let shareHandle = $state(data.creator.requireNamedEnabled ? true : (data.user?.shareHandleEnabled ?? false));
+
+	// 記名の送り先(docs/atproto-spaces.md 3.2)
+	// space: 箱主の受信箱 space へ非公開で / needs-scope: 箱主は space を持つが、送信者に追加の許可が無い /
+	// public: 送信者の公開 repo へ(箱主が space を持たない、または送信者のPDSが未対応)
+	type NamedRoute = 'checking' | 'space' | 'needs-scope' | 'public';
+	let namedRoute = $state<NamedRoute>(data.creator.inbox === 'space' ? 'checking' : 'public');
+
+	onMount(() => {
+		void resolveNamedRoute();
+	});
+
+	async function resolveNamedRoute(): Promise<void> {
+		const user = data.user;
+		if (data.creator.inbox !== 'space' || !user) {
+			namedRoute = 'public';
+			return;
+		}
+		try {
+			const { restoreSession, hasSpaceScope, toSpaceAuth } = await import('$lib/client/oauthClient.js');
+			const { probeSpacesSupport } = await import('$lib/client/space.js');
+			const session = await restoreSession(data.appUrl, user.did);
+			if (!(await hasSpaceScope(session))) {
+				namedRoute = 'needs-scope';
+				return;
+			}
+			namedRoute = (await probeSpacesSupport(toSpaceAuth(session))) ? 'space' : 'public';
+		} catch (e) {
+			console.error('Failed to check private inbox support', e);
+			namedRoute = 'public';
+		}
+	}
+
+	async function grantSpaceScope(): Promise<void> {
+		const user = data.user;
+		if (!user) return;
+		const { startSignIn } = await import('$lib/client/oauthClient.js');
+		await startSignIn(data.appUrl, user.did, { state: page.url.pathname, withSpace: true });
+	}
+
+	// 記名の質問を、送信者自身のPDSの箱主の受信箱 space に書き、サーバーには通知だけを頼む。
+	async function submitToSpace(): Promise<'ok' | 'error'> {
+		const user = data.user;
+		if (!user) return 'error';
+		const { restoreSession, toSpaceAuth } = await import('$lib/client/oauthClient.js');
+		const { createSpaceQuestion, deleteSpaceRecord, QUESTION_COLLECTION } = await import('$lib/client/space.js');
+		const { Agent } = await import('@atproto/api');
+		const session = await restoreSession(data.appUrl, user.did);
+		const agent = new Agent(session);
+		const auth = toSpaceAuth(session);
+
+		const blobs: Blob[] = [];
+		for (const img of images) {
+			const compressed = await compressImage(img);
+			if (compressed.size > MAX_SIZE) { errorMsg = $t('submit.error.image_too_large'); return 'error'; }
+			blobs.push(compressed);
+		}
+		const uploaded = await Promise.all(blobs.map(async (blob) => {
+			const up = await agent.uploadBlob(blob, { encoding: blob.type });
+			return { image: up.data.blob, alt: '' };
+		}));
+
+		const messageId = crypto.randomUUID();
+		const written = await createSpaceQuestion(auth, data.creator.did, {
+			$type: QUESTION_COLLECTION,
+			subject: data.creator.did,
+			text: body.trim(),
+			images: uploaded,
+			url: `${data.appUrl}/u/${data.creator.handle}/m/${messageId}`,
+			createdAt: new Date().toISOString()
+		});
+
+		const fd = new FormData();
+		fd.append('mode', 'space');
+		fd.append('message_id', messageId);
+		fd.append('creator_did', data.creator.did);
+		fd.append('sender_did', user.did);
+		if (data.turnstileEnabled) fd.append('turnstile_token', turnstileToken);
+		const res = await fetch('/api/submit', { method: 'POST', body: fd });
+		if (!res.ok) {
+			// 通知・レート制限を通らなかった質問は残さない(箱主には届かないまま残るのを防ぐ)
+			await deleteSpaceRecord(auth, data.creator.did, QUESTION_COLLECTION, written.uri.split('/').pop()!).catch(() => {});
+			errorMsg = res.status === 429 ? $t('submit.error.rate_limit') : $t('submit.error.server');
+			return 'error';
+		}
+		return 'ok';
+	}
 
 	async function onShareHandleChange() {
 		await fetch('/api/prefs/share-handle', {
@@ -130,6 +217,28 @@
 
 		submitting = true;
 		try {
+			if (shareHandle && data.user && namedRoute === 'space') {
+				let result: 'ok' | 'error';
+				try {
+					result = await submitToSpace();
+				} catch (e) {
+					console.error('Failed to send to private inbox', e);
+					const { isSpacesUnsupportedError } = await import('$lib/client/space.js');
+					if (isSpacesUnsupportedError(e)) {
+						// 対応していないと分かったら公開方式に切り替え、文言を見てから送り直してもらう
+						namedRoute = 'public';
+					}
+					errorMsg = $t('submit.error.space_failed');
+					return;
+				}
+				if (result === 'ok') {
+					success = true;
+					body = '';
+					images = [];
+				}
+				return;
+			}
+
 			const fd = new FormData();
 			fd.append('body', body.trim());
 			fd.append('creator_did', data.creator.did);
@@ -284,6 +393,22 @@
 					{#if data.creator.requireNamedEnabled}
 						<p class="text-xs text-slate-500 mt-1.5">{$t('submit.named_required_fixed_note')}</p>
 					{/if}
+					{#if shareHandle}
+						{#if namedRoute === 'space'}
+							<p class="text-xs text-emerald-400 mt-1.5">{$t('submit.named_private_notice', { values: { name: creatorName } })}</p>
+						{:else if namedRoute === 'public' || namedRoute === 'needs-scope'}
+							<p class="text-xs text-amber-400 mt-1.5">{$t('submit.named_public_notice')}</p>
+						{/if}
+						{#if namedRoute === 'needs-scope'}
+							<p class="text-xs text-slate-400 mt-1.5">{$t('submit.named_space_permission', { values: { name: creatorName } })}</p>
+							<button
+								onclick={grantSpaceScope}
+								class="mt-1.5 text-xs bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white px-3 py-1.5 rounded-lg transition-colors"
+							>
+								{$t('submit.named_space_permission_button')}
+							</button>
+						{/if}
+					{/if}
 				{/if}
 			</div>
 
@@ -300,7 +425,7 @@
 
 			<button
 				onclick={submit}
-				disabled={submitting || (data.turnstileEnabled && !turnstileToken) || (data.creator.requireNamedEnabled && !data.user)}
+				disabled={submitting || (data.turnstileEnabled && !turnstileToken) || (data.creator.requireNamedEnabled && !data.user) || (shareHandle && !!data.user && namedRoute === 'checking')}
 				class="w-full bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white font-medium py-2.5 rounded-lg transition-colors text-sm"
 			>
 				{submitting ? $t('submit.sending') : $t('submit.button')}

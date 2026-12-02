@@ -12,6 +12,8 @@ export type User = {
 	boxName: string | null;
 	colorTheme: string | null;
 	backgroundImageCid: string | null;
+	// 'space' なら記名の質問は箱主の受信箱 space へ(docs/atproto-spaces.md)
+	inbox: 'space' | null;
 	ogVersion: string;
 	createdAt: string;
 	updatedAt: string;
@@ -82,6 +84,7 @@ function toUser(row: Record<string, unknown>): User {
 		boxName: typeof row.box_name === 'string' ? row.box_name : null,
 		colorTheme: null,
 		backgroundImageCid: null,
+		inbox: null,
 		ogVersion: 'default-nobg',
 		createdAt: row.created_at as string,
 		updatedAt: row.updated_at as string
@@ -98,7 +101,7 @@ function readNullableString(value: unknown, fallback: string | null): string | n
 
 type PdsConfigFields = Pick<
 	User,
-	'notifyEnabled' | 'shareHandleEnabled' | 'requireNamedEnabled' | 'boxName' | 'colorTheme' | 'backgroundImageCid'
+	'notifyEnabled' | 'shareHandleEnabled' | 'requireNamedEnabled' | 'boxName' | 'colorTheme' | 'backgroundImageCid' | 'inbox'
 >;
 
 function computeOgVersion(colorTheme: string | null, backgroundImageCid: string | null): string {
@@ -115,7 +118,8 @@ async function getConfigByDid(did: string, fallback: PdsConfigFields): Promise<P
 			requireNamedEnabled: readBoolean(record.value.requireNamedEnabled, fallback.requireNamedEnabled),
 			boxName: readNullableString(record.value.boxName, fallback.boxName),
 			colorTheme: readNullableString(record.value.colorTheme, fallback.colorTheme),
-			backgroundImageCid: extractCid(record.value.backgroundImage) ?? fallback.backgroundImageCid
+			backgroundImageCid: extractCid(record.value.backgroundImage) ?? fallback.backgroundImageCid,
+			inbox: record.value.inbox === 'space' ? 'space' : null
 		};
 	} catch {
 		return fallback;
@@ -129,7 +133,8 @@ async function withPdsConfig(user: User): Promise<User> {
 		requireNamedEnabled: user.requireNamedEnabled,
 		boxName: user.boxName,
 		colorTheme: user.colorTheme,
-		backgroundImageCid: user.backgroundImageCid
+		backgroundImageCid: user.backgroundImageCid,
+		inbox: user.inbox
 	});
 	return {
 		...user,

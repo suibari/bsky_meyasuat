@@ -22,7 +22,12 @@ export const load: PageServerLoad = async ({ params, platform, locals }) => {
 	if (!message) {
 		message = await getAnsweredMessageFromPdsById(env, creator.did, appUrl, params.messageId);
 	}
-	if (!message) error(404, 'Message not found');
+	if (!message) {
+		// 非公開の受信箱(space)の未回答の質問はサーバーから見えない。通知の DM から箱主が開いたときは、
+		// ブラウザで受信箱を読むダッシュボードへ送る(docs/atproto-spaces.md 3.4)
+		if (creator.inbox === 'space' && locals.user?.did === creator.did) redirect(302, '/dashboard');
+		error(404, 'Message not found');
+	}
 	// 未回答のメッセージは箱主と記名送信者以外には存在自体を明かさない
 	if (!canViewMessage(message, locals.user?.did)) error(404, 'Message not found');
 
