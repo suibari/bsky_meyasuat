@@ -30,6 +30,7 @@
 	"submit.named_private_notice": "Only {name} can read it until it is answered. Once answered, the question and its images are published together with the answer.",
 	"submit.named_space_permission": "{name} uses a private inbox. To send privately, an additional permission is needed (without it, the question is sent publicly as described above).",
 	"submit.named_space_permission_button": "Allow sending privately",
+	"submit.named_space_retry": "Retry private inbox check",
 	"submit.body_placeholder_named_required": "Send a message (up to 10000 characters)",
 	"submit.button": "Send",
 	"submit.sending": "Sending...",

@@ -111,23 +111,24 @@
 		spaceStatus = 'loading';
 		try {
 			const { SpaceInboxSession } = await import('$lib/client/inbox.js');
-			spaceSession = await SpaceInboxSession.open(data.appUrl, user.did, { plcUrl: publicEnv.PUBLIC_PLC_URL || undefined });
-			if (!spaceSession) {
+			const session = await SpaceInboxSession.open(data.appUrl, user.did, { plcUrl: publicEnv.PUBLIC_PLC_URL || undefined });
+			spaceSession = session;
+			if (!session) {
 				spaceStatus = 'needs-scope';
 				return;
 			}
-			spaceItems = await spaceSession.load();
+			spaceItems = await session.load();
 			spaceStatus = 'ready';
 			// サーバーに預けられた匿名メッセージを自分の space へ取り込み、サーバー側から消す
 			importingAnonymous = true;
-			const imported = await spaceSession
-				.importAnonymous(new Set(spaceItems.map((q) => q.messageId)), user.handle)
+			const imported = await session
+				.importAnonymous(new Set(spaceItems.filter((q) => q.anonymous).map((q) => q.messageId)), user.handle)
 				.catch((e) => {
 					console.error('Failed to import anonymous messages', e);
 					return 0;
 				});
 			if (imported > 0) {
-				spaceItems = await spaceSession.load();
+				spaceItems = await session.load();
 				await invalidateAll();
 			}
 		} catch (e) {
@@ -142,7 +143,7 @@
 		const user = data.user;
 		if (!user) return;
 		const { startSignIn } = await import('$lib/client/oauthClient.js');
-		await startSignIn(data.appUrl, user.did, { state: '/dashboard', withSpace: true });
+		await startSignIn(data.appUrl, user.did, { state: '/dashboard', withSpace: true, expectedDid: user.did });
 	}
 
 	function updateSpaceItem(id: string, patch: Partial<SpaceInboxItem>) {
@@ -191,10 +192,10 @@
 			answerRecordUri: null,
 			space: q as SpaceInboxItem | null
 		}));
-		const spaceIds = new Set(spaceItems.map((q) => q.messageId));
+		const importedIds = new Set(spaceItems.filter((q) => q.anonymous).map((q) => q.messageId));
 		const hidePendingAnonymous = spaceStatus === 'loading' || importingAnonymous;
 		const dbRows = messages
-			.filter((m) => !spaceIds.has(m.id))
+			.filter((m) => !importedIds.has(m.id))
 			.filter((m) => !(hidePendingAnonymous && !m.questionRecordUri && !m.answerRecordUri))
 			.map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
 		return [...spaceRows, ...dbRows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));

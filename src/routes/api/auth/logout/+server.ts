@@ -1,9 +1,11 @@
 import type { RequestHandler } from './$types';
-import { redirect } from '@sveltejs/kit';
+import { error } from '@sveltejs/kit';
 import { deleteSession } from '$lib/server/db.js';
 import { parseCookieValue, cookieName, clearCookieOptions } from '$lib/server/session.js';
 
-async function doLogout({ cookies, platform }: { cookies: Parameters<RequestHandler>[0]['cookies'], platform: Parameters<RequestHandler>[0]['platform'] }) {
+export const POST: RequestHandler = async ({ request, locals, cookies, platform }) => {
+	const expectedDid = (await request.formData()).get('did');
+	if (expectedDid !== null && expectedDid !== locals.user?.did) error(403, 'Account does not match session');
 	const env = platform?.env;
 	const raw = cookies.get(cookieName());
 	if (raw && env) {
@@ -14,8 +16,4 @@ async function doLogout({ cookies, platform }: { cookies: Parameters<RequestHand
 	headers.set('Set-Cookie', `${cookieName()}=; ${clearCookieOptions()}`);
 	headers.set('Location', '/');
 	return new Response(null, { status: 302, headers });
-}
-
-export const GET: RequestHandler = ({ cookies, platform }) => doLogout({ cookies, platform });
-
-export const POST: RequestHandler = ({ cookies, platform }) => doLogout({ cookies, platform });
+};

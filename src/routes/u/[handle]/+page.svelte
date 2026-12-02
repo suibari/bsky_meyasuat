@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { t } from 'svelte-i18n';
 	import { page } from '$app/state';
 	import { Turnstile } from 'svelte-turnstile';
@@ -17,7 +16,6 @@
 
 	let body = $state('');
 	let images: File[] = $state([]);
-	let compressedBlobs: Blob[] = [];
 	let turnstileToken = $state('');
 	let submitting = $state(false);
 	let success = $state(false);
@@ -27,31 +25,39 @@
 	// 記名の送り先(docs/atproto-spaces.md 3.2)
 	// space: 箱主の受信箱 space へ非公開で / needs-scope: 箱主は space を持つが、送信者に追加の許可が無い /
 	// public: 送信者の公開 repo へ(箱主が space を持たない、または送信者のPDSが未対応)
-	type NamedRoute = 'checking' | 'space' | 'needs-scope' | 'public';
-	let namedRoute = $state<NamedRoute>(data.creator.inbox === 'space' ? 'checking' : 'public');
+	type NamedRoute = 'checking' | 'space' | 'needs-scope' | 'public' | 'unavailable';
+	const routeKey = $derived(JSON.stringify([data.appUrl, data.user?.did, data.creator.did, data.creator.inbox]));
+	let routeResult = $state<{ key: string; route: NamedRoute }>();
+	const namedRoute = $derived(
+		data.creator.inbox !== 'space' || !data.user ? 'public'
+			: routeResult?.key === routeKey ? routeResult.route : 'checking'
+	);
+	let retryRoute = $state(0);
 
-	onMount(() => {
-		void resolveNamedRoute();
+	$effect(() => {
+		const did = data.user?.did;
+		if (data.creator.inbox !== 'space' || !did) return;
+		const appUrl = data.appUrl;
+		const key = routeKey;
+		const attempt = retryRoute;
+		let active = true;
+		routeResult = { key, route: 'checking' };
+		void resolveNamedRoute(appUrl, did).then((route) => {
+			if (active && key === routeKey && attempt === retryRoute) routeResult = { key, route };
+		});
+		return () => { active = false; };
 	});
 
-	async function resolveNamedRoute(): Promise<void> {
-		const user = data.user;
-		if (data.creator.inbox !== 'space' || !user) {
-			namedRoute = 'public';
-			return;
-		}
+	async function resolveNamedRoute(appUrl: string, did: string): Promise<NamedRoute> {
 		try {
 			const { restoreSession, hasSpaceScope, toSpaceAuth } = await import('$lib/client/oauthClient.js');
 			const { probeSpacesSupport } = await import('$lib/client/space.js');
-			const session = await restoreSession(data.appUrl, user.did);
-			if (!(await hasSpaceScope(session))) {
-				namedRoute = 'needs-scope';
-				return;
-			}
-			namedRoute = (await probeSpacesSupport(toSpaceAuth(session))) ? 'space' : 'public';
+			const session = await restoreSession(appUrl, did);
+			if (!(await hasSpaceScope(session))) return 'needs-scope';
+			return (await probeSpacesSupport(toSpaceAuth(session))) ? 'space' : 'public';
 		} catch (e) {
 			console.error('Failed to check private inbox support', e);
-			namedRoute = 'public';
+			return 'unavailable';
 		}
 	}
 
@@ -59,22 +65,23 @@
 		const user = data.user;
 		if (!user) return;
 		const { startSignIn } = await import('$lib/client/oauthClient.js');
-		await startSignIn(data.appUrl, user.did, { state: page.url.pathname, withSpace: true });
+		await startSignIn(data.appUrl, user.did, { state: page.url.pathname, withSpace: true, expectedDid: user.did });
 	}
 
 	// 記名の質問を、送信者自身のPDSの箱主の受信箱 space に書き、サーバーには通知だけを頼む。
-	async function submitToSpace(): Promise<'ok' | 'error'> {
-		const user = data.user;
+	async function submitToSpace(
+		{ user, appUrl, creator, turnstileEnabled }: PageData, text: string, attachments: File[]
+	): Promise<'ok' | 'error'> {
 		if (!user) return 'error';
 		const { restoreSession, toSpaceAuth } = await import('$lib/client/oauthClient.js');
 		const { createSpaceQuestion, deleteSpaceRecord, QUESTION_COLLECTION } = await import('$lib/client/space.js');
 		const { Agent } = await import('@atproto/api');
-		const session = await restoreSession(data.appUrl, user.did);
+		const session = await restoreSession(appUrl, user.did);
 		const agent = new Agent(session);
 		const auth = toSpaceAuth(session);
 
 		const blobs: Blob[] = [];
-		for (const img of images) {
+		for (const img of attachments) {
 			const compressed = await compressImage(img);
 			if (compressed.size > MAX_SIZE) { errorMsg = $t('submit.error.image_too_large'); return 'error'; }
 			blobs.push(compressed);
@@ -85,25 +92,25 @@
 		}));
 
 		const messageId = crypto.randomUUID();
-		const written = await createSpaceQuestion(auth, data.creator.did, {
+		const written = await createSpaceQuestion(auth, creator.did, {
 			$type: QUESTION_COLLECTION,
-			subject: data.creator.did,
-			text: body.trim(),
+			subject: creator.did,
+			text,
 			images: uploaded,
-			url: `${data.appUrl}/u/${data.creator.handle}/m/${messageId}`,
+			url: `${appUrl}/u/${creator.handle}/m/${messageId}`,
 			createdAt: new Date().toISOString()
 		});
 
 		const fd = new FormData();
 		fd.append('mode', 'space');
 		fd.append('message_id', messageId);
-		fd.append('creator_did', data.creator.did);
+		fd.append('creator_did', creator.did);
 		fd.append('sender_did', user.did);
-		if (data.turnstileEnabled) fd.append('turnstile_token', turnstileToken);
+		if (turnstileEnabled) fd.append('turnstile_token', turnstileToken);
 		const res = await fetch('/api/submit', { method: 'POST', body: fd });
 		if (!res.ok) {
 			// 通知・レート制限を通らなかった質問は残さない(箱主には届かないまま残るのを防ぐ)
-			await deleteSpaceRecord(auth, data.creator.did, QUESTION_COLLECTION, written.uri.split('/').pop()!).catch(() => {});
+			await deleteSpaceRecord(auth, creator.did, QUESTION_COLLECTION, written.uri.split('/').pop()!).catch(() => {});
 			errorMsg = res.status === 429 ? $t('submit.error.rate_limit') : $t('submit.error.server');
 			return 'error';
 		}
@@ -133,12 +140,13 @@
 		}
 	}
 
-	async function recordQuestionOnPds(messageId: string, claimToken: string): Promise<void> {
-		const user = data.user;
+	async function recordQuestionOnPds(
+		{ user, appUrl, creator }: PageData, messageId: string, claimToken: string, text: string, compressedBlobs: Blob[]
+	): Promise<void> {
 		if (!user) return;
 		try {
 			const { restoreAgent } = await import('$lib/client/oauthClient.js');
-			const agent = await restoreAgent(data.appUrl, user.did);
+			const agent = await restoreAgent(appUrl, user.did);
 			const uploadedImages = await Promise.all(
 				compressedBlobs.map(async (blob) => {
 					const up = await agent.uploadBlob(blob, { encoding: blob.type });
@@ -150,10 +158,10 @@
 				collection: 'com.suibari.meyasuat.question',
 				record: {
 					$type: 'com.suibari.meyasuat.question',
-					subject: data.creator.did,
-					text: body.trim(),
+					subject: creator.did,
+					text,
 					images: uploadedImages,
-					url: `${data.appUrl}/u/${data.creator.handle}/m/${messageId}`,
+					url: `${appUrl}/u/${creator.handle}/m/${messageId}`,
 					createdAt: new Date().toISOString()
 				}
 			}).then((r) => r.data);
@@ -210,6 +218,13 @@
 	}
 
 	async function submit() {
+		const submission = data;
+		const key = routeKey;
+		const route = namedRoute;
+		const named = shareHandle && !!submission.user;
+		if (named && (route === 'checking' || route === 'unavailable')) return;
+		const text = body.trim();
+		const attachments = [...images];
 		errorMsg = '';
 		if (!body.trim()) { errorMsg = $t('submit.error.body_required'); return; }
 		if (body.length > MAX_CHARS) { errorMsg = $t('submit.error.too_long'); return; }
@@ -217,16 +232,16 @@
 
 		submitting = true;
 		try {
-			if (shareHandle && data.user && namedRoute === 'space') {
+			if (named && route === 'space') {
 				let result: 'ok' | 'error';
 				try {
-					result = await submitToSpace();
+					result = await submitToSpace(submission, text, attachments);
 				} catch (e) {
 					console.error('Failed to send to private inbox', e);
 					const { isSpacesUnsupportedError } = await import('$lib/client/space.js');
-					if (isSpacesUnsupportedError(e)) {
+					if (key === routeKey && isSpacesUnsupportedError(e)) {
 						// 対応していないと分かったら公開方式に切り替え、文言を見てから送り直してもらう
-						namedRoute = 'public';
+						routeResult = { key, route: 'public' };
 					}
 					errorMsg = $t('submit.error.space_failed');
 					return;
@@ -240,13 +255,13 @@
 			}
 
 			const fd = new FormData();
-			fd.append('body', body.trim());
-			fd.append('creator_did', data.creator.did);
-			if (data.turnstileEnabled) fd.append('turnstile_token', turnstileToken);
-			if (shareHandle && data.user) fd.append('sender_did', data.user.did);
+			fd.append('body', text);
+			fd.append('creator_did', submission.creator.did);
+			if (submission.turnstileEnabled) fd.append('turnstile_token', turnstileToken);
+			if (named && submission.user) fd.append('sender_did', submission.user.did);
 
-			compressedBlobs = [];
-			for (const img of images) {
+			const compressedBlobs: Blob[] = [];
+			for (const img of attachments) {
 				const compressed = await compressImage(img);
 				if (compressed.size > MAX_SIZE) { errorMsg = $t('submit.error.image_too_large'); submitting = false; return; }
 				compressedBlobs.push(compressed);
@@ -267,8 +282,8 @@
 			}
 
 			const result = await res.json() as { messageId: string; claimToken: string | null };
-			if (shareHandle && data.user && result.claimToken) {
-				await recordQuestionOnPds(result.messageId, result.claimToken);
+			if (named && result.claimToken) {
+				await recordQuestionOnPds(submission, result.messageId, result.claimToken, text, compressedBlobs);
 			}
 
 			success = true;
@@ -398,6 +413,11 @@
 							<p class="text-xs text-emerald-400 mt-1.5">{$t('submit.named_private_notice', { values: { name: creatorName } })}</p>
 						{:else if namedRoute === 'public' || namedRoute === 'needs-scope'}
 							<p class="text-xs text-amber-400 mt-1.5">{$t('submit.named_public_notice')}</p>
+						{:else if namedRoute === 'unavailable'}
+							<p class="text-xs text-amber-400 mt-1.5">{$t('submit.error.space_failed')}</p>
+							<button type="button" onclick={() => retryRoute++} class="mt-1.5 text-xs bg-slate-800 rounded-lg px-3 py-1.5">
+								{$t('submit.named_space_retry')}
+							</button>
 						{/if}
 						{#if namedRoute === 'needs-scope'}
 							<p class="text-xs text-slate-400 mt-1.5">{$t('submit.named_space_permission', { values: { name: creatorName } })}</p>
@@ -425,7 +445,7 @@
 
 			<button
 				onclick={submit}
-				disabled={submitting || (data.turnstileEnabled && !turnstileToken) || (data.creator.requireNamedEnabled && !data.user) || (shareHandle && !!data.user && namedRoute === 'checking')}
+				disabled={submitting || (data.turnstileEnabled && !turnstileToken) || (data.creator.requireNamedEnabled && !data.user) || (shareHandle && !!data.user && (namedRoute === 'checking' || namedRoute === 'unavailable'))}
 				class="w-full bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white font-medium py-2.5 rounded-lg transition-colors text-sm"
 			>
 				{submitting ? $t('submit.sending') : $t('submit.button')}

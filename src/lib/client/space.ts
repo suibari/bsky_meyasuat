@@ -67,7 +67,8 @@ export class SpaceXrpcError extends Error {
  */
 export function isSpacesUnsupportedError(e: unknown): boolean {
 	if (!(e instanceof SpaceXrpcError)) return false;
-	return e.status === 404 || e.status === 501 || e.error === 'MethodNotImplemented' || e.error === 'XRPCNotSupported';
+	return (e.status === 404 && (!e.error || e.error === 'NotFound')) ||
+		e.status === 501 || e.error === 'MethodNotImplemented' || e.error === 'XRPCNotSupported';
 }
 
 type CallOpts = { query?: Record<string, string>; body?: unknown; headers?: Record<string, string> };
