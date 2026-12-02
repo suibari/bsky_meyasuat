@@ -301,6 +301,18 @@ export async function getMessageById(env: Env, id: string): Promise<Message | nu
 	return rows[0] ? toMessage(rows[0]) : null;
 }
 
+// 指定ユーザー宛てのメッセージに、このR2画像キーが含まれているか。
+export async function creatorOwnsImageKey(env: Env, creatorDid: string, key: string): Promise<boolean> {
+	const contains = `{${JSON.stringify(key)}}`;
+	const res = await fetch(
+		`${env.POSTGREST_URL}/messages?creator_did=eq.${encodeURIComponent(creatorDid)}&image_keys=cs.${encodeURIComponent(contains)}&select=id&limit=1`,
+		{ headers: headers(env) }
+	);
+	if (!res.ok) return false;
+	const rows = await res.json() as unknown[];
+	return rows.length > 0;
+}
+
 export async function markMessageRead(env: Env, id: string, creatorDid: string): Promise<void> {
 	await fetch(
 		`${env.POSTGREST_URL}/messages?id=eq.${encodeURIComponent(id)}&creator_did=eq.${encodeURIComponent(creatorDid)}`,
@@ -422,4 +434,14 @@ export async function logRateLimit(env: Env, ipHash: string, creatorDid: string)
 		headers: { ...headers(env), Prefer: 'return=minimal' },
 		body: JSON.stringify({ ip_hash: ipHash, creator_did: creatorDid })
 	});
+}
+
+// レート制限の判定に使わなくなった古いログを削除する。IPハッシュを必要以上に保持しないため。
+export async function purgeRateLimitLog(env: Env, olderThanMs: number): Promise<void> {
+	const before = new Date(Date.now() - olderThanMs).toISOString();
+	const res = await fetch(
+		`${env.POSTGREST_URL}/rate_limit_log?created_at=lt.${encodeURIComponent(before)}`,
+		{ method: 'DELETE', headers: { ...headers(env), Prefer: 'return=minimal' } }
+	);
+	if (!res.ok) console.warn('[rate-limit] purge failed', { status: res.status });
 }

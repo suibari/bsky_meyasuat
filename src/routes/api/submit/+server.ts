@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
 import { json, error } from '@sveltejs/kit';
-import { getUserByDid, createMessage, checkRateLimit, logRateLimit, PostgrestError } from '$lib/server/db.js';
+import { getUserByDid, createMessage, checkRateLimit, logRateLimit, purgeRateLimitLog, PostgrestError } from '$lib/server/db.js';
 import { uploadToR2, messageImageKey, getTotalR2Bytes } from '$lib/server/r2.js';
 import { isTurnstileEnabled, verifyTurnstile } from '$lib/server/turnstile.js';
 import { notifyCreator } from '$lib/server/bot.js';
@@ -103,8 +103,9 @@ export const POST: RequestHandler = async ({ request, platform, url }) => {
 		throw e;
 	}
 
-	// レートリミットログ
+	// レートリミットログ。判定窓より古い行は都度削除してIPハッシュを溜めない
 	await logRateLimit(env, ipHash, creatorDid);
+	if (ctx) ctx.waitUntil(purgeRateLimitLog(env, RATE_LIMIT_WINDOW_MS));
 
 	// Bot 通知 (fire-and-forget)
 	if (creator.notifyEnabled && ctx) {

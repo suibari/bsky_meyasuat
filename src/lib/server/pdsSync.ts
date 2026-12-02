@@ -90,6 +90,16 @@ function parseMessageIdFromUrl(url: string | null, appUrl: string): string | nul
 }
 
 /**
+ * 未回答メッセージを閲覧できるのは箱主と記名送信者本人だけ。
+ * 回答済み(answerRecordUri あり)は公開の answer レコードが正なので誰でも閲覧できる。
+ */
+export function canViewMessage(message: Message, viewerDid: string | null | undefined): boolean {
+	if (message.answerRecordUri) return true;
+	if (!viewerDid) return false;
+	return viewerDid === message.creatorDid || viewerDid === message.senderDid;
+}
+
+/**
  * 未回答インボックス・送信済み一覧の質問表示可否をPDSのライブ状態から判定する。
  *
  * 匿名質問は送信者repoが存在しないためDB行が正。記名質問でも古い行で

@@ -81,19 +81,27 @@ test.describe('OGP画像の事前生成とR2配信', () => {
 		expect(sha256(body)).toBe(published.hash);
 	});
 
-	test('メッセージ: 未生成ならサーバーで描画し、生成後はPUTした画像を配信する', async ({ page }) => {
+	test('メッセージ: 未回答なら本人はPUTできるが、公開のGETは本文を描画せず404を返す', async ({ page }) => {
 		await login(page);
 		await page.goto('/dashboard/settings');
 		const messageId = `e2e-message-${uniqueVersion()}`;
 
-		const fallback = await page.request.get(`/api/og/u/${USER_HANDLE}/m/${messageId}?v=${uniqueVersion()}`);
-		expect(fallback.status()).toBe(200);
-		expect(pngSize(await fallback.body())).toEqual({ width: 1200, height: 630 });
+		// 未回答メッセージの本文を第三者向けに描画しない(エッジキャッシュ共有のため閲覧者に関係なく404)
+		const before = await page.request.get(`/api/og/u/${USER_HANDLE}/m/${messageId}?v=${uniqueVersion()}`);
+		expect(before.status()).toBe(404);
 
 		const published = await publishInBrowser(page, messageId);
-		const res = await page.request.get(`/api/og/u/${USER_HANDLE}/m/${messageId}?v=${uniqueVersion()}`);
-		expect(res.status()).toBe(200);
-		expect(sha256(await res.body())).toBe(published.hash);
+		expect(published.size).toBeGreaterThan(0);
+		const after = await page.request.get(`/api/og/u/${USER_HANDLE}/m/${messageId}?v=${uniqueVersion()}`);
+		expect(after.status()).toBe(404);
+	});
+
+	test('未回答メッセージのページは箱主以外には404', async ({ page, request }) => {
+		const messageId = `e2e-message-${uniqueVersion()}`;
+		expect((await request.get(`/u/${USER_HANDLE}/m/${messageId}`)).status()).toBe(404);
+
+		await login(page);
+		expect((await page.request.get(`/u/${USER_HANDLE}/m/${messageId}`)).status()).toBe(200);
 	});
 
 	test('PUTは本人のログインと1200x630のPNGを要求する', async ({ page, request }) => {

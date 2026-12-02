@@ -2,7 +2,7 @@ import type { PageServerLoad } from './$types';
 import { error, redirect } from '@sveltejs/kit';
 import { getMessageById, getUserByDid, getUserByHandle } from '$lib/server/db.js';
 import { resolveHandle } from '$lib/server/atproto.js';
-import { createRecordCache, getAnsweredMessageFromPdsById, getAnsweredMessagesFromPds, isQuestionVisibleFromPds, resolveAnsweredContent, resolveQuestionContent } from '$lib/server/pdsSync.js';
+import { canViewMessage, createRecordCache, getAnsweredMessageFromPdsById, getAnsweredMessagesFromPds, isQuestionVisibleFromPds, resolveAnsweredContent, resolveQuestionContent } from '$lib/server/pdsSync.js';
 import { resolveMessageImageUrls } from '$lib/server/messageImages.js';
 
 export const load: PageServerLoad = async ({ params, platform, locals }) => {
@@ -23,6 +23,8 @@ export const load: PageServerLoad = async ({ params, platform, locals }) => {
 		message = await getAnsweredMessageFromPdsById(env, creator.did, appUrl, params.messageId);
 	}
 	if (!message) error(404, 'Message not found');
+	// 未回答のメッセージは箱主と記名送信者以外には存在自体を明かさない
+	if (!canViewMessage(message, locals.user?.did)) error(404, 'Message not found');
 
 	if (message.creatorDid !== creator.did) {
 		const actualCreator = await getUserByDid(env, message.creatorDid);

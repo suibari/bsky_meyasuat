@@ -11,6 +11,7 @@ vi.mock('$lib/server/db.js', async () => (await import('./helpers/pdsSyncStores'
 vi.mock('$lib/server/atproto.js', async () => (await import('./helpers/pdsSyncStores')).fakeAtproto);
 
 import {
+	canViewMessage,
 	countVisibleUnread,
 	filterMessagesByLiveQuestion,
 	getAnsweredMessageFromPdsById,
@@ -320,5 +321,39 @@ describe('PDSからの一覧・詳細読み取り', () => {
 			senderDid: SENDER,
 			questionRecordUri: questionUri()
 		});
+	});
+});
+
+describe('canViewMessage: 未回答メッセージの閲覧制限', () => {
+	const base = {
+		id: '00000000-0000-0000-0000-000000000001',
+		creatorDid: 'did:plc:creator',
+		body: 'q',
+		imageKeys: [],
+		isRead: false,
+		createdAt: '2026-01-01T00:00:00.000Z',
+		answer: null,
+		answeredAt: null,
+		senderDid: null,
+		questionRecordUri: null,
+		answerRecordUri: null
+	};
+
+	it('未回答の匿名メッセージは箱主だけが見られる', () => {
+		expect(canViewMessage(base, 'did:plc:creator')).toBe(true);
+		expect(canViewMessage(base, 'did:plc:someone')).toBe(false);
+		expect(canViewMessage(base, null)).toBe(false);
+	});
+
+	it('未回答の記名メッセージは箱主と送信者が見られる', () => {
+		const named = { ...base, senderDid: 'did:plc:sender', questionRecordUri: 'at://did:plc:sender/com.suibari.meyasuat.question/1' };
+		expect(canViewMessage(named, 'did:plc:sender')).toBe(true);
+		expect(canViewMessage(named, 'did:plc:creator')).toBe(true);
+		expect(canViewMessage(named, 'did:plc:someone')).toBe(false);
+	});
+
+	it('回答済みは誰でも見られる', () => {
+		const answered = { ...base, answerRecordUri: 'at://did:plc:creator/com.suibari.meyasuat.answer/1' };
+		expect(canViewMessage(answered, null)).toBe(true);
 	});
 });
