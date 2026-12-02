@@ -8,7 +8,7 @@
 	import { deleteRecordOnPds } from '$lib/client/oauthClient.js';
 	import { ogImageUrl, pageShareUrl } from '$lib/utils/share.js';
 	import { env as publicEnv } from '$env/dynamic/public';
-	import { filterSpaceItems, type SpaceInboxItem, type SpaceInboxSession } from '$lib/client/inbox.js';
+	import { filterSpaceItems, type SentSpaceItem, type SpaceInboxItem, type SpaceInboxSession } from '$lib/client/inbox.js';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -76,6 +76,33 @@
 		if (data.user?.inbox === 'space') void loadSpaceInbox();
 	});
 
+	// タブの切り替えはページ内の遷移なので、onMount ではなくタブの変化で読む
+	let sentSpaceLoaded = false;
+	$effect(() => {
+		if (data.tab === 'sent' && !sentSpaceLoaded) {
+			sentSpaceLoaded = true;
+			void loadSentSpace();
+		}
+	});
+
+	// 送信済みタブ: 自分が受信箱 space に送った質問(公開 repo の分はサーバーが出す)
+	let sentSpaceItems = $state<SentSpaceItem[]>([]);
+
+	async function loadSentSpace() {
+		const user = data.user;
+		if (!user) return;
+		try {
+			const { loadSentSpaceQuestions } = await import('$lib/client/inbox.js');
+			sentSpaceItems = (await loadSentSpaceQuestions(data.appUrl, user.did)) ?? [];
+		} catch (e) {
+			console.error('Failed to load sent private questions', e);
+		}
+	}
+
+	function findSentSpaceItem(id: string): SentSpaceItem | undefined {
+		return sentSpaceItems.find((q) => q.messageId === id);
+	}
+
 	async function loadSpaceInbox() {
 		const user = data.user;
 		if (!user) return;
@@ -89,6 +116,17 @@
 			}
 			spaceItems = await spaceSession.load();
 			spaceStatus = 'ready';
+			// サーバーに預けられた匿名メッセージを自分の space へ取り込み、サーバー側から消す
+			const imported = await spaceSession
+				.importAnonymous(new Set(spaceItems.map((q) => q.messageId)), user.handle)
+				.catch((e) => {
+					console.error('Failed to import anonymous messages', e);
+					return 0;
+				});
+			if (imported > 0) {
+				spaceItems = await spaceSession.load();
+				await invalidateAll();
+			}
 		} catch (e) {
 			console.error('Failed to load private inbox', e);
 			spaceStatus = 'error';
@@ -113,6 +151,25 @@
 	// DB 由来のメッセージと受信箱の質問を、同じ形で新しい順に並べる
 	function withSpace(messages: Awaited<PageData['messages']>) {
 		const tab = data.tab;
+		if (tab === 'sent') {
+			const sentRows = sentSpaceItems.map((q) => ({
+				id: q.messageId,
+				body: q.text,
+				sender: null,
+				creator: q.creator,
+				imageUrls: q.imageUrls,
+				createdAt: q.createdAt,
+				isRead: false,
+				answer: null,
+				answeredAt: null,
+				senderDid: null,
+				questionRecordUri: null,
+				answerRecordUri: null,
+				space: null as SpaceInboxItem | null
+			}));
+			const dbRows = messages.map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
+			return [...sentRows, ...dbRows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+		}
 		if (tab !== 'unread' && tab !== 'read') return messages.map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
 		const spaceRows = filterSpaceItems(spaceItems, tab).map((q) => ({
 			id: q.messageId,
@@ -129,7 +186,8 @@
 			answerRecordUri: null,
 			space: q as SpaceInboxItem | null
 		}));
-		const dbRows = messages.map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
+		const spaceIds = new Set(spaceItems.map((q) => q.messageId));
+		const dbRows = messages.filter((m) => !spaceIds.has(m.id)).map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
 		return [...spaceRows, ...dbRows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 	}
 
@@ -349,6 +407,22 @@
 				deleteTargetId = null;
 			} catch (e) {
 				console.error('Failed to hide private inbox question', e);
+				deleteError = $t('dashboard.delete_error');
+			} finally {
+				isDeleting = false;
+			}
+			return;
+		}
+		const sentTarget = deleteTargetType === 'question' ? findSentSpaceItem(deleteTargetId) : undefined;
+		if (sentTarget && data.user) {
+			isDeleting = true;
+			try {
+				const { withdrawSpaceQuestion } = await import('$lib/client/inbox.js');
+				await withdrawSpaceQuestion(data.appUrl, data.user.did, sentTarget);
+				sentSpaceItems = sentSpaceItems.filter((q) => q.messageId !== sentTarget.messageId);
+				deleteTargetId = null;
+			} catch (e) {
+				console.error('Failed to withdraw private question', e);
 				deleteError = $t('dashboard.delete_error');
 			} finally {
 				isDeleting = false;

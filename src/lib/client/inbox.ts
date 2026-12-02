@@ -9,6 +9,14 @@ import { hasSpaceScope, restoreSession, toSpaceAuth } from '$lib/client/oauthCli
 import {
 	banSender,
 	BoxReader,
+	boxSpaceUri,
+	createSpaceQuestion,
+	deleteSpaceRecord,
+	getOwnSpaceBlob,
+	listSentSpaceQuestions,
+	probeSpacesSupport,
+	QUESTION_COLLECTION,
+	type SentSpaceQuestion,
 	putInboxState,
 	readInbox,
 	type InboxQuestion,
@@ -27,6 +35,8 @@ export type SpaceInboxItem = InboxQuestion & {
 	sender: SenderProfile | null;
 	imageUrls: string[];
 };
+
+type PendingAnonymous = { id: string; body: string; isRead: boolean; createdAt: string; imageUrls: string[] };
 
 export type SpaceInbox =
 	| { status: 'needs-scope' }
@@ -58,6 +68,46 @@ export class SpaceInboxSession {
 			sender: q.senderDid ? profiles.get(q.senderDid) ?? { did: q.senderDid, handle: q.senderDid, displayName: null, avatarUrl: null } : null,
 			imageUrls: await Promise.all(q.images.map(async (img) => URL.createObjectURL(await this.reader.getBlob(q.author, img.cid))))
 		})));
+	}
+
+	/**
+	 * サーバーに預けられている匿名メッセージを、自分の space repo に取り込む。
+	 * 書けたものから import-ack でサーバー側(DB と R2)を消す。既に受信箱にある ID は
+	 * 前回の取り込み後に ack だけ失敗したものなので、書かずに ack だけする。
+	 * 戻り値は取り込んだ(または ack した)件数。
+	 */
+	async importAnonymous(existingIds: Set<string>, ownerHandle: string): Promise<number> {
+		const res = await fetch('/api/inbox/pending-anonymous', { headers: { Accept: 'application/json' } });
+		if (!res.ok) throw new Error(`pending-anonymous ${res.status}`);
+		const { messages } = await res.json() as { messages: PendingAnonymous[] };
+		let done = 0;
+		for (const m of messages) {
+			if (!existingIds.has(m.id)) {
+				const images = [];
+				for (const url of m.imageUrls.slice(0, 4)) {
+					const imgRes = await fetch(url);
+					if (imgRes.status === 404) continue;
+					if (!imgRes.ok) throw new Error(`image ${imgRes.status}`);
+					const blob = await imgRes.blob();
+					const up = await this.agent.uploadBlob(blob, { encoding: blob.type || 'image/jpeg' });
+					images.push({ image: up.data.blob, alt: '' });
+				}
+				await createSpaceQuestion(this.auth, this.ownerDid, {
+					$type: QUESTION_COLLECTION,
+					subject: this.ownerDid,
+					text: m.body,
+					...(images.length > 0 ? { images } : {}),
+					url: `${this.appUrl}/u/${ownerHandle}/m/${m.id}`,
+					createdAt: m.createdAt,
+					anonymous: true
+				});
+				if (m.isRead) await putInboxState(this.auth, m.id, { read: true });
+			}
+			const ack = await fetch(`/api/messages/${m.id}/import-ack`, { method: 'POST' });
+			if (!ack.ok) throw new Error(`import-ack ${ack.status}`);
+			done++;
+		}
+		return done;
 	}
 
 	async setState(item: InboxQuestion, patch: InboxState): Promise<InboxState> {
@@ -99,6 +149,35 @@ export class SpaceInboxSession {
 	async ban(senderDid: string): Promise<void> {
 		await banSender(this.auth, senderDid);
 	}
+}
+
+export type SentSpaceItem = SentSpaceQuestion & {
+	creator: SenderProfile | null;
+	imageUrls: string[];
+};
+
+/**
+ * 送信済みタブ用に、自分が受信箱 space に送った質問を読む。追加の許可が無い、または
+ * PDS が未対応なら null(公開 repo の送信済みだけを出す)。
+ */
+export async function loadSentSpaceQuestions(appUrl: string, did: string): Promise<SentSpaceItem[] | null> {
+	const session = await restoreSession(appUrl, did);
+	if (!(await hasSpaceScope(session))) return null;
+	const auth = toSpaceAuth(session);
+	if (!(await probeSpacesSupport(auth))) return null;
+	const sent = await listSentSpaceQuestions(auth);
+	const profiles = await fetchProfiles(sent.map((q) => q.ownerDid));
+	return Promise.all(sent.map(async (q) => ({
+		...q,
+		creator: profiles.get(q.ownerDid) ?? null,
+		imageUrls: await Promise.all(q.images.map(async (img) => URL.createObjectURL(await getOwnSpaceBlob(auth, boxSpaceUri(q.ownerDid), img.cid))))
+	})));
+}
+
+/** 送信者が受信箱 space に送った質問を取り下げる。 */
+export async function withdrawSpaceQuestion(appUrl: string, did: string, item: SentSpaceQuestion): Promise<void> {
+	const session = await restoreSession(appUrl, did);
+	await deleteSpaceRecord(toSpaceAuth(session), item.ownerDid, QUESTION_COLLECTION, item.rkey);
 }
 
 /** 回答を消したとき、それが受信箱の質問への回答なら、質問を既読タブへ戻す。 */

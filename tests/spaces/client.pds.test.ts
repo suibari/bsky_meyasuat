@@ -13,6 +13,9 @@ import {
 	createBoxSpace,
 	createSpaceQuestion,
 	deleteSpaceRecord,
+	getOwnSpaceBlob,
+	listSentSpaceQuestions,
+	probeSpacesSupport,
 	putInboxState,
 	QUESTION_COLLECTION,
 	readInbox,
@@ -140,5 +143,29 @@ describe.skipIf(!enabled)('space クライアントの結合試験', () => {
 		expect(await eventually(() => reader.writers(), (w) => !w.includes(spammer.did))).not.toContain(spammer.did);
 		const inbox = await readInbox(reader, owner.did);
 		expect(inbox.map((q) => q.messageId)).not.toContain(id);
+	});
+
+	it('送信者は自分が送った受信箱の質問を一覧でき、画像も自分の権限で取れる', async () => {
+		expect(await probeSpacesSupport(sender)).toBe(true);
+		const otherOwner = await createAuth('owner2');
+		await createBoxSpace(otherOwner);
+		const id1 = uuid();
+		const id2 = uuid();
+		const blob = await uploadBlob(sender, new Uint8Array([1, 2, 3, 4]));
+		await createSpaceQuestion(sender, owner.did, question(owner.did, id1, '箱1への質問', { images: [{ image: blob, alt: '' }] }));
+		await createSpaceQuestion(sender, otherOwner.did, question(otherOwner.did, id2, '箱2への質問'));
+
+		const sent = await listSentSpaceQuestions(sender);
+		const byId = new Map(sent.map((q) => [q.messageId, q]));
+		expect(byId.get(id1)).toMatchObject({ ownerDid: owner.did, text: '箱1への質問' });
+		expect(byId.get(id2)).toMatchObject({ ownerDid: otherOwner.did, text: '箱2への質問' });
+		expect(byId.get(id1)!.images[0].cid).toBe(blob.ref.$link);
+		const own = await getOwnSpaceBlob(sender, boxSpaceUri(owner.did), blob.ref.$link);
+		expect((await own.arrayBuffer()).byteLength).toBe(4);
+
+		// 箱主自身の箱(匿名の取り込み分)は送信済みに出さない
+		await createSpaceQuestion(owner, owner.did, question(owner.did, uuid(), '取り込み分', { anonymous: true }));
+		const ownerSent = await listSentSpaceQuestions(owner);
+		expect(ownerSent.every((q) => q.ownerDid !== owner.did)).toBe(true);
 	});
 });

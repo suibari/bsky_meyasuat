@@ -109,7 +109,8 @@ async function publicCall(baseUrl: string, method: string, opts: CallOpts = {}):
  */
 export async function probeSpacesSupport(auth: SpaceAuth): Promise<boolean> {
 	try {
-		await authedCall(auth, 'com.atproto.space.listSpaces', { query: { limit: '1' } });
+		// spaceType を付けないと space 種別のワイルドカード許可が要るので、受信箱の種別に絞る
+		await authedCall(auth, 'com.atproto.space.listSpaces', { query: { spaceType: BOX_SPACE_TYPE, limit: '1' } });
 		return true;
 	} catch (e) {
 		if (isSpacesUnsupportedError(e)) return false;
@@ -188,6 +189,68 @@ export async function banSender(auth: SpaceAuth, senderDid: string): Promise<voi
 	await authedCall(auth, 'com.atproto.memberspace.putMembers', {
 		body: { space: boxSpaceUri(auth.did), members: [{ did: senderDid, read: false, write: false }] }
 	});
+}
+
+export type SentSpaceQuestion = {
+	messageId: string;
+	ownerDid: string;
+	uri: string;
+	rkey: string;
+	text: string;
+	images: { cid: string; alt: string }[];
+	createdAt: string;
+};
+
+/**
+ * 送信者が、自分が書いた受信箱 space の質問を一覧する(read_self)。
+ * listSpaces で自分の repo がある受信箱 space を列挙し、それぞれの自分の question を読む。
+ */
+export async function listSentSpaceQuestions(auth: SpaceAuth): Promise<SentSpaceQuestion[]> {
+	const spaces: string[] = [];
+	let cursor: string | undefined;
+	do {
+		const res = await authedCall(auth, 'com.atproto.space.listSpaces', {
+			query: { spaceType: BOX_SPACE_TYPE, limit: '100', ...(cursor ? { cursor } : {}) }
+		});
+		const body = await res.json() as { cursor?: string; spaces?: { space: string }[] };
+		for (const s of body.spaces ?? []) spaces.push(s.space);
+		cursor = body.cursor;
+	} while (cursor);
+
+	const out: SentSpaceQuestion[] = [];
+	for (const space of spaces) {
+		const ownerDid = space.split('/')[1];
+		if (ownerDid === auth.did) continue; // 自分の箱(匿名の取り込み分)は送信済みではない
+		let recCursor: string | undefined;
+		do {
+			const res = await authedCall(auth, 'com.atproto.space.listRecords', {
+				query: { space, repo: auth.did, collection: QUESTION_COLLECTION, limit: '100', ...(recCursor ? { cursor: recCursor } : {}) }
+			});
+			const body = await res.json() as { cursor?: string; records?: { rkey: string; value: Record<string, unknown> }[] };
+			for (const r of body.records ?? []) {
+				const v = r.value;
+				const messageId = messageIdFromUrl(v.url);
+				if (!messageId || v.subject !== ownerDid || typeof v.text !== 'string' || typeof v.createdAt !== 'string') continue;
+				out.push({
+					messageId,
+					ownerDid,
+					uri: spaceRecordUri(space, auth.did, QUESTION_COLLECTION, r.rkey),
+					rkey: r.rkey,
+					text: v.text,
+					images: imagesOf(v.images),
+					createdAt: v.createdAt
+				});
+			}
+			recCursor = body.cursor;
+		} while (recCursor);
+	}
+	return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/** 自分の space repo の画像(read_self)。 */
+export async function getOwnSpaceBlob(auth: SpaceAuth, space: string, cid: string): Promise<Blob> {
+	const res = await authedCall(auth, 'com.atproto.space.getBlob', { query: { space, repo: auth.did, cid } });
+	return res.blob();
 }
 
 // ---------------------------------------------------------------------------
@@ -347,6 +410,15 @@ export type InboxQuestion = {
 	state: InboxState;
 };
 
+function imagesOf(value: unknown): { cid: string; alt: string }[] {
+	if (!Array.isArray(value)) return [];
+	return value.flatMap((item) => {
+		const cid = blobCid((item as { image?: unknown })?.image);
+		const alt = typeof (item as { alt?: unknown })?.alt === 'string' ? (item as { alt: string }).alt : '';
+		return cid ? [{ cid, alt }] : [];
+	});
+}
+
 const MESSAGE_ID_RE = /\/m\/([0-9a-fA-F-]{36})$/;
 
 export function messageIdFromUrl(url: unknown): string | null {
@@ -383,13 +455,7 @@ export function buildInbox(ownerDid: string, records: BoxRecord[]): InboxQuestio
 		if (!messageId || v.subject !== ownerDid || typeof v.text !== 'string' || typeof v.createdAt !== 'string') continue;
 		const anonymous = v.anonymous === true;
 		if (anonymous && r.author !== ownerDid) continue;
-		const images = Array.isArray(v.images)
-			? v.images.flatMap((item) => {
-				const cid = blobCid((item as { image?: unknown })?.image);
-				const alt = typeof (item as { alt?: unknown })?.alt === 'string' ? (item as { alt: string }).alt : '';
-				return cid ? [{ cid, alt }] : [];
-			})
-			: [];
+		const images = imagesOf(v.images);
 		out.push({
 			messageId,
 			uri: r.uri,
