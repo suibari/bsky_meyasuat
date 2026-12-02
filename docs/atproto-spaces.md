@@ -32,6 +32,136 @@
   PDS は MAC を要求されたレスポンスに `Access-Control-Expose-Headers` を付けるので、ブラウザで検証できる（8章）。
 - **書き込み禁止**は `com.atproto.memberspace.putMembers({ write: false })`。publicWrite でも個別に締め出せる。
 
+## 2.5 処理シーケンス
+
+### 登場人物
+
+| 名前 | 何か |
+|---|---|
+| 送信者ブラウザ | 目安箱ページ `/u/<handle>` を開いている人。記名なら本人の OAuth セッションを持つ |
+| 送信者PDS | 記名送信者のアカウントがある PDS。送信者の space repo（箱主の space の中の、送信者の分）を持つ |
+| めやすあっとサーバー | Cloudflare 上のアプリ。Turnstile・レート制限・DM 通知・匿名の受け皿（DB と R2）。**space は読まない** |
+| DB / R2 | 中央 DB と画像ストレージ。匿名・未取り込みの質問だけを置く |
+| 通知Bot | DM で箱主に新着を知らせる Bluesky アカウント（本文は送らない） |
+| 箱主ブラウザ | ダッシュボードを開いている箱主。本人の OAuth セッションを持つ |
+| 箱主PDS | 箱主のアカウントがある PDS。**space の authority（space host）**。書き手一覧・メンバー（締め出し）を管理し、箱主の space repo も持つ |
+| 公開閲覧者 | 回答ページを見る人。公開 repo の answer しか読めない |
+
+### 2.5.1 箱主が非公開の受信箱を始める（初回だけ）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant OB as 箱主ブラウザ
+    participant OP as 箱主PDS
+    OB->>OP: OAuth 再認可（space:com.suibari.meyasuat.box?manage=create&manage=update を追加）
+    Note over OP: space: スコープのトークン発行時に<br/>#atproto_kem を DID ドキュメントへ公開
+    OB->>OP: space.createSpace（box / self / memberspace publicWrite・非publicRead）
+    OB->>OP: repo.putRecord（公開 config に inbox: "space"）
+```
+
+### 2.5.2 記名で送る（送信者のPDSが Spaces 対応）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SB as 送信者ブラウザ
+    participant SP as 送信者PDS
+    participant OP as 箱主PDS（space host）
+    participant SV as めやすあっとサーバー
+    participant BOT as 通知Bot
+    SB->>OP: repo.getRecord（箱主の公開 config）→ inbox: "space" を確認
+    SB->>SP: repo.uploadBlob（画像があれば）
+    SB->>SP: space.createRecord（箱主の space に question。url に UUID）
+    SP-->>OP: space.notifyRepoUpdate（PDS 同士、非同期）
+    Note over OP: publicWrite かつ締め出されていなければ<br/>書き手一覧に送信者を登録
+    SB->>SV: POST /api/submit（mode: space。本文なし、Turnstile トークン）
+    Note over SV: Turnstile・レート制限だけ。DB に保存しない
+    SV->>BOT: 新着通知を依頼
+    BOT-->>OP: DM（「○○さんからメッセージが届きました」＋箱主のダッシュボード URL）
+```
+
+送信者の PDS が未対応なら、今と同じく送信者の公開 repo に question を書き、送信前に「回答前から公開されます」と表示する。
+
+### 2.5.3 匿名で送る
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SB as 送信者ブラウザ
+    participant SV as めやすあっとサーバー
+    participant DB as DB / R2
+    participant BOT as 通知Bot
+    SB->>SV: POST /api/submit（本文・画像、Turnstile トークン）
+    Note over SV: Turnstile・レート制限・OpenAI Moderation
+    SV->>DB: messages に本文、R2 に画像（取り込み待ち）
+    SV->>BOT: 新着通知を依頼
+    BOT-->>BOT: 箱主へ DM（本文は送らない）
+```
+
+### 2.5.4 箱主が受信箱を開く（匿名の取り込みと記名の読み取り）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant OB as 箱主ブラウザ
+    participant SV as めやすあっとサーバー
+    participant DB as DB / R2
+    participant OP as 箱主PDS（space host）
+    participant SP as 各送信者PDS
+    Note over OB,DB: (A) 匿名の取り込み
+    OB->>SV: GET 未取り込みの匿名メッセージ（セッション Cookie）
+    SV->>DB: 箱主宛ての messages と R2 画像
+    SV-->>OB: 本文・画像
+    OB->>OP: repo.uploadBlob（画像）
+    OB->>OP: space.createRecord（箱主自身の space repo に question、anonymous: true）
+    OB->>SV: POST /api/messages/:id/import-ack
+    SV->>DB: messages の行と R2 画像を削除
+    Note over OB,SP: (B) space を読む（サーバーを通らない）
+    OB->>OP: space.getDelegationToken（OAuth、60秒・1回限り）
+    OB->>OP: space.authorizeSpaceSync（delegation token＋ブラウザで作った P-256 鍵）→ credential（最長60分）
+    OB->>OP: space.listWriters（credential＋HTTP 署名）→ 書き手の DID 一覧
+    loop 書き手ごと（箱主自身も含む）
+        OB->>SP: space.getRepo（credential＋HTTP 署名＋MAC 要求）
+        SP-->>OB: STAR ＋ MAC（Access-Control-Expose-Headers 付き）
+        Note over OB: verifyRepoStarFull で MAC と集合ハッシュを検証
+    end
+    Note over OB: 箱主の inboxState（既読・非表示）を重ねて一覧を描画
+```
+
+### 2.5.5 回答する
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant OB as 箱主ブラウザ
+    participant OP as 箱主PDS
+    participant SP as 送信者PDS
+    participant PV as 公開閲覧者
+    OB->>SP: space.getBlob（credential。質問の画像があれば）
+    OB->>OP: repo.uploadBlob（画像を公開 repo 用に上げ直す）
+    OB->>OP: repo.createRecord（公開 answer：回答文＋質問文のスナップショット＋画像＋spaceQuestionRef）
+    OB->>OP: space.putRecord（inboxState に回答済み）
+    PV->>OP: repo.getRecord（answer）→ 回答ページ・OGP
+```
+
+### 2.5.6 送信者を締め出す・質問を消す
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant OB as 箱主ブラウザ
+    participant OP as 箱主PDS（space host）
+    participant SB as 送信者ブラウザ
+    participant SP as 送信者PDS
+    OB->>OP: memberspace.putMembers（送信者を write: false）
+    Note over OP: 書き手一覧から外す
+    OB->>OP: space.putRecord（inboxState に非表示）
+    SB->>SP: space.createRecord（さらに送る）
+    SP-->>OP: notifyRepoUpdate → 拒否（Forbidden）
+    Note over SB,SP: 送信者の取り下げは SP の space.deleteRecord
+```
+
 ## 3. データの流れ
 
 ### 3.1 箱の space を作る
@@ -123,12 +253,12 @@ goat は 0.2.10 以上が要る（`"type": "space"` を読むため）。
 - 既存の匿名・未回答メッセージは、箱主がオプトインした後の取り込み（3.3）で移る。
 - オプトインしていない箱主には、今の方式を続ける。
 
-## 6. 決めること
+## 6. 決めたこと・決めること
 
-1. 記名送信の**モデレーション**：サーバーが本文を見ないので OpenAI Moderation をかけられない。
-   (a) かけない（記名なので責任の所在があり、箱主は締め出せる） / (b) 本文をモデレーションのためだけに送り、保存しない
-2. 送信者の PDS が未対応のとき：今の公開方式に落とす（3.2）か、記名送信を不可にするか
-3. 回答時に記名の質問文を公開することへの送信者の同意の取り方（3.5 の文言で足りるか）
+1. 記名送信の**モデレーション**はかけない（2026-12-02 決定）。記名なので送信者が分かり、箱主は締め出せる。
+   サーバーは記名の本文を一切受け取らない。匿名送信は今どおり OpenAI Moderation をかける。
+2. 送信者の PDS が未対応のときは、今の公開方式に落とす（2026-12-02 決定）。送信前に「回答前から公開されます」と表示する。
+3. （未決）回答時に記名の質問文を公開することへの送信者の同意の取り方（3.5 の文言で足りるか）
 
 ## 7. 実装の順番
 
