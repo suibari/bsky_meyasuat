@@ -5,6 +5,7 @@ import { uploadToR2, messageImageKey, getTotalR2Bytes } from '$lib/server/r2.js'
 import { isTurnstileEnabled, verifyTurnstile } from '$lib/server/turnstile.js';
 import { notifyCreator } from '$lib/server/bot.js';
 import { checkModeration } from '$lib/server/moderation.js';
+import { makeQuestionClaimToken } from '$lib/server/session.js';
 
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000; // 1時間
 const RATE_LIMIT_MAX = 5;
@@ -18,7 +19,7 @@ async function hashIp(ip: string, secret: string): Promise<string> {
 	return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export const POST: RequestHandler = async ({ request, platform, url }) => {
+export const POST: RequestHandler = async ({ request, platform, url, locals }) => {
 	const env = platform?.env;
 	const ctx = platform?.context;
 	if (!env) error(503, 'Service unavailable');
@@ -35,7 +36,8 @@ export const POST: RequestHandler = async ({ request, platform, url }) => {
 	if (!body) error(400, 'Message body is required');
 	if (body.length > 10000) error(400, 'Message too long');
 	if (!creatorDid.startsWith('did:')) error(400, 'Invalid creator');
-	if (senderDid && !senderDid.startsWith('did:')) error(400, 'Invalid sender');
+	// 記名送信はログイン中の本人としてのみ受け付ける(他人のDIDを名乗って記名必須をすり抜けさせない)
+	if (senderDid && senderDid !== locals.user?.did) error(401, 'Sign-in required');
 	if (imageFiles.length > 4) error(400, 'Too many images');
 
 	// Turnstile 検証
@@ -90,10 +92,11 @@ export const POST: RequestHandler = async ({ request, platform, url }) => {
 		}
 	}
 
-	// メッセージ保存 (id を指定して INSERT)
+	// メッセージ保存 (画像キーと同じ id を指定して INSERT)
 	let message;
 	try {
 		message = await createMessage(env, {
+			id: messageId,
 			creatorDid,
 			body: prefersPdsImages ? '' : body,
 			imageKeys
@@ -114,5 +117,8 @@ export const POST: RequestHandler = async ({ request, platform, url }) => {
 		);
 	}
 
-	return json({ ok: true, messageId: message.id });
+	// 記名送信者には、自分のPDSに書いた質問レコードをこのメッセージへ紐付けるためのトークンを渡す
+	const claimToken = senderDid ? await makeQuestionClaimToken(message.id, senderDid, env.SESSION_SECRET) : null;
+
+	return json({ ok: true, messageId: message.id, claimToken });
 };

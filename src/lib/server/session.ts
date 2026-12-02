@@ -27,9 +27,45 @@ export async function parseCookieValue(
 	if (dot === -1) return null;
 	const sessionId = value.slice(0, dot);
 	const givenSig = value.slice(dot + 1);
-	const expectedSig = await sign(sessionId, secret);
-	if (givenSig !== expectedSig) return null;
+	if (!(await verifySig(sessionId, givenSig, secret))) return null;
 	return sessionId;
+}
+
+function decodeBase64Url(input: string): Uint8Array<ArrayBuffer> | null {
+	try {
+		const base64 = input.replace(/-/g, '+').replace(/_/g, '/');
+		const binary = atob(base64 + '='.repeat((4 - (base64.length % 4)) % 4));
+		return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+	} catch {
+		return null;
+	}
+}
+
+// 署名の比較は crypto.subtle.verify に任せ、文字列比較によるタイミング差を避ける
+async function verifySig(message: string, givenSig: string, secret: string): Promise<boolean> {
+	const sig = decodeBase64Url(givenSig);
+	if (!sig) return false;
+	const key = await getKey(secret);
+	return crypto.subtle.verify(HMAC_ALG.name, key, sig, new TextEncoder().encode(message));
+}
+
+// 記名送信者が、自分の送ったメッセージにだけ質問レコードを紐付けられるようにするトークン。
+// DBに送信者を保存せずに「このメッセージをこのDIDが送った」ことを後から確かめるために使う。
+function questionClaimMessage(messageId: string, senderDid: string): string {
+	return `question-claim:${messageId}:${senderDid}`;
+}
+
+export function makeQuestionClaimToken(messageId: string, senderDid: string, secret: string): Promise<string> {
+	return sign(questionClaimMessage(messageId, senderDid), secret);
+}
+
+export function verifyQuestionClaimToken(
+	token: string,
+	messageId: string,
+	senderDid: string,
+	secret: string
+): Promise<boolean> {
+	return verifySig(questionClaimMessage(messageId, senderDid), token, secret);
 }
 
 export function cookieName(): string {

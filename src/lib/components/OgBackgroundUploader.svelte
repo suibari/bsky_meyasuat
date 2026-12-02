@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { t } from 'svelte-i18n';
 	import Cropper from 'svelte-easy-crop';
-	import type { CropArea } from 'svelte-easy-crop/dist/types.js';
+	import type { CropArea } from 'svelte-easy-crop';
 
 	let {
 		previewUrl,

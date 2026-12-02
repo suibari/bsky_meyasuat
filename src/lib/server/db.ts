@@ -259,9 +259,10 @@ export async function deleteSession(env: Env, sessionId: string): Promise<void> 
 
 export async function createMessage(
 	env: Env,
-	data: { creatorDid: string; body: string; imageKeys: string[] }
+	data: { id: string; creatorDid: string; body: string; imageKeys: string[] }
 ): Promise<Message> {
 	const body = {
+		id: data.id,
 		creator_did: data.creatorDid,
 		body: data.body,
 		image_keys: data.imageKeys
@@ -356,7 +357,8 @@ export async function updateMessageQuestionRef(
 	uri: string
 ): Promise<boolean> {
 	const res = await fetch(
-		`${env.POSTGREST_URL}/messages?id=eq.${encodeURIComponent(id)}`,
+		// 既に紐付いたメッセージや回答済みのメッセージは上書きしない
+		`${env.POSTGREST_URL}/messages?id=eq.${encodeURIComponent(id)}&question_record_uri=is.null&answer_record_uri=is.null`,
 		{
 			method: 'PATCH',
 			headers: { ...headers(env), Prefer: 'return=representation' },

@@ -46,7 +46,7 @@
 		}
 	}
 
-	async function recordQuestionOnPds(messageId: string): Promise<void> {
+	async function recordQuestionOnPds(messageId: string, claimToken: string): Promise<void> {
 		const user = data.user;
 		if (!user) return;
 		try {
@@ -73,7 +73,7 @@
 			await fetch(`/api/messages/${messageId}/question-ref`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ uri })
+				body: JSON.stringify({ uri, claimToken })
 			});
 		} catch (e) {
 			console.error('Failed to record question on PDS', e);
@@ -157,9 +157,9 @@
 				return;
 			}
 
-			const result = await res.json() as { messageId: string };
-			if (shareHandle && data.user) {
-				await recordQuestionOnPds(result.messageId);
+			const result = await res.json() as { messageId: string; claimToken: string | null };
+			if (shareHandle && data.user && result.claimToken) {
+				await recordQuestionOnPds(result.messageId, result.claimToken);
 			}
 
 			success = true;
