@@ -23,7 +23,7 @@
 	"submit.images_label": "Attach images (up to 4)",
 	"submit.named_label": "Named message",
 	"submit.named_signin_description": "Sign in to send a message with your Bluesky handle to {name}",
-	"submit.named_checkbox": "Send with your Bluesky handle to {name} (the question data will be stored in your PDS. PDS data is public information, just like Bluesky posts.)",
+	"submit.named_checkbox": "Send this message to {name} with your Bluesky handle (the question is stored in your PDS; whether it is public is shown below)",
 	"submit.named_required_notice": "This message box only accepts named questions. Sign in to {name}'s box to ask a question.",
 	"submit.named_required_fixed_note": "This message box requires a named message, so it will always be sent with your name.",
 	"submit.named_public_notice": "This question will be recorded as your public data (including images). Anyone can see it, whether or not it is answered. You can delete it yourself later.",

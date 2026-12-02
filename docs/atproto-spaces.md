@@ -233,7 +233,7 @@ answer の lexicon に `spaceQuestionRef`（space のレコード URI と cid）
 | 誰 | スコープ |
 |---|---|
 | 箱主 | `space:com.suibari.meyasuat.box?manage=create&manage=update`（authority は self。read と自分の repo への書き込み、メンバー管理） |
-| 送信者 | `space:com.suibari.meyasuat.box?authority=*&skey=self&action=read_self&action=create&action=delete&collection=com.suibari.meyasuat.question` |
+| 送信者 | `space:com.suibari.meyasuat.box?authority=*&collection=com.suibari.meyasuat.question&action=read_self&action=create&action=delete`（listSpaces が skey=* を求めるので skey は絞らない） |
 
 全員の再同意を避けるため、Nagi と同じく **オプトインで追加スコープを求める**（箱主は設定画面、送信者は記名送信の初回）。
 `space:` を含むトークンを発行したときに PDS が `#atproto_kem` を DID ドキュメントへ公開するので、取得の順序もこれで揃う。
@@ -293,3 +293,23 @@ goat は 0.2.10 以上が要る（`"type": "space"` を読むため）。
   CORS は `signature` / `signature-input` / `authorization` / `accept-signature` を許可している。
 - PDS は MAC を要求された応答にだけ `Access-Control-Expose-Headers: atproto-space-commit, signature-input, signature` を付ける。
   credential での `getRepo` / `getRecord` は MAC の要求が必須。
+
+### 8.1 ブラウザでの通し確認（2026-12-02）
+
+`scripts/spaces-devnet/browser-check.mjs` で、devnet（PDS 0.6.0）・メモリ上の DB モック・開発サーバーを相手に、
+本物の OAuth を通して 15 項目を確認した（箱主のオプトイン、送信者の追加許可、記名の非公開送信と匿名送信、
+受信箱での表示・画像・既読・回答・非表示、回答済みタブ、送信済みタブ、第三者への回答の公開）。
+立て方はスクリプト冒頭のコメントにある。このとき分かったこと:
+
+- **付与されたスコープは書き換わって返る。** PDS は `authority=self` を本人の DID に置き換え、space type が宣言する
+  collection を展開する（例: `space:com.suibari.meyasuat.box?authority=did:plc:…&collection=…inboxState&collection=…question&manage=create&manage=update`）。
+  付与の判定は文字列一致ではなく、求めたパラメータが付与側にすべてあるかで行う（`grantsSpaceScope`）。
+- **`listSpaces` は `skey: '*'` の許可を求める。** 送信者のスコープは skey を絞らない。また `spaceType` を付けずに呼ぶと
+  space 種別のワイルドカード許可が要るので、必ず `spaceType` を付ける。
+- **atproto の did:web は IP アドレスもポートも認めない**（localhost だけはポートを許す）。開発時のサービス DID は
+  `did:web:localhost%3A<port>` にする。本番の `did:web:meyasuat.suibari.com` は問題ない。
+- devnet の PDS の lexicon 解決先は、起動後に `network.pds.ctx.cfg.lexicon.didAuthority` を差し替えて
+  ローカルの lexicon 用アカウントへ向けられる（`PDS_LEXICON_AUTHORITY_DID` 相当）。同意画面には space type の
+  `title`（「めやすあっとの受信箱」）が表示された。
+- 開発サーバーでは、`@atproto/crypto` の `static async import(...)` を Vite が動的 import と誤認して書き換えるため、
+  事前バンドルの段階でメソッド名を計算プロパティに変えている（vite.config.ts）。本番ビルドには影響しない。

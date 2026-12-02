@@ -10,6 +10,7 @@
 // =============================================================================
 
 import { verifySignature } from '@atproto/crypto';
+import { plcUrl } from './atprotoConfig.js';
 import { createDidResolver, getAtprotoSigningDidKey, type DidDocument, type DidResolver } from '$lib/did.js';
 
 export { getHandleFromDidDocument, type DidDocument, type DidResolver } from '$lib/did.js';
@@ -42,7 +43,7 @@ function decodeJsonPart(part: string): Record<string, unknown> {
 	throw new ServiceAuthError('Malformed JWT');
 }
 
-export const resolveDidDocument: DidResolver = createDidResolver();
+export const resolveDidDocument: DidResolver = (did) => createDidResolver(plcUrl())(did);
 
 export type VerifiedServiceAuth = {
 	did: string;

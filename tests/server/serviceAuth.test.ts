@@ -53,7 +53,8 @@ function validPayload(overrides: Record<string, unknown> = {}): Record<string, u
 describe('appServiceDid', () => {
 	it('derives a did:web from the app URL host', () => {
 		expect(appServiceDid('https://meyasuat.suibari.com')).toBe('did:web:meyasuat.suibari.com');
-		expect(appServiceDid('http://127.0.0.1:5173')).toBe('did:web:127.0.0.1%3A5173');
+		expect(appServiceDid('http://127.0.0.1:5173')).toBe('did:web:localhost%3A5173');
+		expect(appServiceDid('http://localhost:5173')).toBe('did:web:localhost%3A5173');
 	});
 });
 

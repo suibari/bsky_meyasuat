@@ -71,6 +71,8 @@
 	let spaceStatus = $state<SpaceStatus>('off');
 	let spaceItems = $state<SpaceInboxItem[]>([]);
 	let spaceSession: SpaceInboxSession | null = null;
+	// 匿名メッセージの取り込み中。取り込み前の DB の行を操作すると取り込み後の状態とずれるので、その間は出さない
+	let importingAnonymous = $state(false);
 
 	onMount(() => {
 		if (data.user?.inbox === 'space') void loadSpaceInbox();
@@ -117,6 +119,7 @@
 			spaceItems = await spaceSession.load();
 			spaceStatus = 'ready';
 			// サーバーに預けられた匿名メッセージを自分の space へ取り込み、サーバー側から消す
+			importingAnonymous = true;
 			const imported = await spaceSession
 				.importAnonymous(new Set(spaceItems.map((q) => q.messageId)), user.handle)
 				.catch((e) => {
@@ -130,6 +133,8 @@
 		} catch (e) {
 			console.error('Failed to load private inbox', e);
 			spaceStatus = 'error';
+		} finally {
+			importingAnonymous = false;
 		}
 	}
 
@@ -187,7 +192,11 @@
 			space: q as SpaceInboxItem | null
 		}));
 		const spaceIds = new Set(spaceItems.map((q) => q.messageId));
-		const dbRows = messages.filter((m) => !spaceIds.has(m.id)).map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
+		const hidePendingAnonymous = spaceStatus === 'loading' || importingAnonymous;
+		const dbRows = messages
+			.filter((m) => !spaceIds.has(m.id))
+			.filter((m) => !(hidePendingAnonymous && !m.questionRecordUri && !m.answerRecordUri))
+			.map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
 		return [...spaceRows, ...dbRows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 	}
 

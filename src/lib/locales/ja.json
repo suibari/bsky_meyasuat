@@ -23,7 +23,7 @@
 	"submit.images_label": "画像を添付（最大4枚）",
 	"submit.named_label": "名入れメッセージ",
 	"submit.named_signin_description": "サインインすることで、あなたのBluesky handleを{name}さんに伝えてメッセージを送れます",
-	"submit.named_checkbox": "あなたのBluesky handleを{name}さんに伝えてメッセージを送る（あなたのPDSに質問データが保存されます。PDSのデータは、Blueskyのポストと同じ公開情報です）",
+	"submit.named_checkbox": "あなたのBluesky handleを{name}さんに伝えてメッセージを送る（質問データはあなたのPDSに保存されます。公開されるかどうかは下に表示されます）",
 	"submit.named_required_notice": "この質問箱は記名質問のみ受け付けています。質問するには{name}さんの箱にサインインが必要です",
 	"submit.named_required_fixed_note": "この質問箱では記名が必須のため、記名メッセージとして送信されます",
 	"submit.named_public_notice": "この質問は、あなたの公開データとして記録されます（画像を含む）。回答の有無にかかわらず誰でも見られます。あとから自分で削除できます。",

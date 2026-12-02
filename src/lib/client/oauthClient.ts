@@ -1,7 +1,8 @@
 import type { BrowserOAuthClient, OAuthSession } from '@atproto/oauth-client-browser';
 import type { SpaceAuth } from '$lib/client/space.js';
 import { Agent } from '@atproto/api';
-import { MEYASUAT_CLIENT_SCOPE, MEYASUAT_FULL_SCOPE, MEYASUAT_OAUTH_SCOPE, MEYASUAT_SPACE_SCOPE } from '$lib/oauthScope.js';
+import { env as publicEnv } from '$env/dynamic/public';
+import { grantsSpaceScope, MEYASUAT_CLIENT_SCOPE, MEYASUAT_FULL_SCOPE, MEYASUAT_OAUTH_SCOPE } from '$lib/oauthScope.js';
 
 type OAuthClientLocation = Pick<Location, 'origin' | 'port'>;
 
@@ -25,9 +26,14 @@ export function buildOAuthClientId(appUrl: string, currentLocation: OAuthClientL
 export async function createOAuthClient(appUrl: string): Promise<BrowserOAuthClient> {
 	const { BrowserOAuthClient } = await import('@atproto/oauth-client-browser');
 	const clientId = buildOAuthClientId(appUrl, location);
+	// 開発(scripts/spaces-devnet)でだけ、ローカルの PLC・PDS に向ける。ループバックのクライアントでは
+	// http の PDS を許す(本番の https のクライアントでは常に false)
+	const local = clientId.startsWith('http://localhost');
 	return BrowserOAuthClient.load({
 		clientId,
-		handleResolver: 'https://bsky.social'
+		handleResolver: publicEnv.PUBLIC_HANDLE_RESOLVER_URL || 'https://bsky.social',
+		...(publicEnv.PUBLIC_PLC_URL ? { plcDirectoryUrl: publicEnv.PUBLIC_PLC_URL } : {}),
+		allowHttp: local
 	});
 }
 
@@ -95,8 +101,7 @@ export function toSpaceAuth(session: OAuthSession): SpaceAuth {
 export async function hasSpaceScope(session: OAuthSession): Promise<boolean> {
 	try {
 		const { scope } = await session.getTokenInfo(false);
-		const granted = new Set(scope.split(' '));
-		const ok = MEYASUAT_SPACE_SCOPE.split(' ').every((s) => granted.has(s));
+		const ok = grantsSpaceScope(scope, session.did);
 		if (ok) rememberSpaceScope();
 		return ok;
 	} catch {

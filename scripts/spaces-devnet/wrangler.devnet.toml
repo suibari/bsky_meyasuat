@@ -1,0 +1,22 @@
+# devnet でのブラウザ確認用の platformProxy 設定(vite.config.ts が E2E_WRANGLER_CONFIG で読み替える)。
+# DB は scripts/spaces-devnet/mock-postgrest.mjs(メモリ上)を使い、開発用の DB には書かない。
+name = "bsky-meyasuat-devnet"
+compatibility_date = "2025-06-01"
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = "../../.svelte-kit/cloudflare"
+
+[vars]
+PUBLIC_APP_URL = "http://127.0.0.1:5180"
+POSTGREST_URL = "http://127.0.0.1:54331"
+CF_ACCESS_CLIENT_ID = "devnet"
+CF_ACCESS_CLIENT_SECRET = "devnet"
+SESSION_SECRET = "devnet-session-secret"
+BOT_HANDLE = "meyasuat-bot.bsky.social"
+BOT_APP_PASSWORD = ""
+TURNSTILE_SECRET_KEY = ""
+PUBLIC_TURNSTILE_SITE_KEY = ""
+OPENAI_API_KEY = ""
+
+[[r2_buckets]]
+binding = "R2"
+bucket_name = "meyasuat-images-devnet"
