@@ -8,7 +8,9 @@
 			"key": "literal:self",
 			"record": {
 				"type": "object",
-				"required": ["createdAt"],
+				"required": [
+					"createdAt"
+				],
 				"properties": {
 					"notifyEnabled": {
 						"type": "boolean",
@@ -39,9 +41,21 @@
 					},
 					"backgroundImage": {
 						"type": "blob",
-						"accept": ["image/jpeg", "image/png", "image/webp"],
+						"accept": [
+							"image/jpeg",
+							"image/png",
+							"image/webp"
+						],
 						"maxSize": 1000000,
 						"description": "Custom OGP background photo, pre-cropped client-side to 1200x630 (1.905:1) before upload."
+					},
+					"inbox": {
+						"type": "string",
+						"knownValues": [
+							"space"
+						],
+						"maxLength": 40,
+						"description": "Where named questions to this box go. \"space\": the owner has a com.suibari.meyasuat.box space (self) and signed-in senders whose PDS supports spaces write there, private until answered. Absent: named questions are recorded in the sender's public repo."
 					}
 				}
 			}

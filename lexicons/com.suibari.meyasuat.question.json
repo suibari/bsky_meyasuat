@@ -4,11 +4,16 @@
 	"defs": {
 		"main": {
 			"type": "record",
-			"description": "A named question sent through meyasuat, recorded in the sender's own repo.",
+			"description": "A question sent through meyasuat. A named question is recorded in the sender's own repo: in the box owner's com.suibari.meyasuat.box space when both sides support it (private until answered), otherwise in the sender's public repo. An anonymous question is imported by the box owner into their own repo in that space.",
 			"key": "tid",
 			"record": {
 				"type": "object",
-				"required": ["subject", "text", "url", "createdAt"],
+				"required": [
+					"subject",
+					"text",
+					"url",
+					"createdAt"
+				],
 				"properties": {
 					"subject": {
 						"type": "string",
@@ -26,11 +31,17 @@
 						"maxLength": 4,
 						"items": {
 							"type": "object",
-							"required": ["image"],
+							"required": [
+								"image"
+							],
 							"properties": {
 								"image": {
 									"type": "blob",
-									"accept": ["image/jpeg", "image/png", "image/webp"],
+									"accept": [
+										"image/jpeg",
+										"image/png",
+										"image/webp"
+									],
 									"maxSize": 1000000
 								},
 								"alt": {
@@ -48,6 +59,10 @@
 					"createdAt": {
 						"type": "string",
 						"format": "datetime"
+					},
+					"anonymous": {
+						"type": "boolean",
+						"description": "True for an anonymous question that the box owner imported into their own repo in the box space. The record's author is then the owner, not the sender. Defaults to false when absent."
 					}
 				}
 			}

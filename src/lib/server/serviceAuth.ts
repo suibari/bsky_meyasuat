@@ -10,19 +10,9 @@
 // =============================================================================
 
 import { verifySignature } from '@atproto/crypto';
+import { createDidResolver, getAtprotoSigningDidKey, type DidDocument, type DidResolver } from '$lib/did.js';
 
-export type DidDocument = {
-	id?: string;
-	alsoKnownAs?: string[];
-	verificationMethod?: Array<{
-		id?: string;
-		type?: string;
-		controller?: string;
-		publicKeyMultibase?: string;
-	}>;
-};
-
-export type DidResolver = (did: string) => Promise<DidDocument | null>;
+export { getHandleFromDidDocument, type DidDocument, type DidResolver } from '$lib/did.js';
 
 export class ServiceAuthError extends Error {}
 
@@ -52,42 +42,7 @@ function decodeJsonPart(part: string): Record<string, unknown> {
 	throw new ServiceAuthError('Malformed JWT');
 }
 
-function isAtprotoKeyId(id: string | undefined, did: string): boolean {
-	return id === '#atproto' || id === `${did}#atproto`;
-}
-
-export function getAtprotoSigningDidKey(doc: DidDocument, did: string): string | null {
-	const method = doc.verificationMethod?.find((m) => isAtprotoKeyId(m.id, did));
-	if (!method?.publicKeyMultibase || method.type !== 'Multikey') return null;
-	return `did:key:${method.publicKeyMultibase}`;
-}
-
-export function getHandleFromDidDocument(doc: DidDocument): string | null {
-	const atUri = doc.alsoKnownAs?.find((u) => u.startsWith('at://'));
-	return atUri ? atUri.slice('at://'.length) : null;
-}
-
-export const resolveDidDocument: DidResolver = async (did) => {
-	let url: string;
-	if (did.startsWith('did:plc:')) {
-		url = `https://plc.directory/${encodeURIComponent(did)}`;
-	} else if (did.startsWith('did:web:')) {
-		const host = decodeURIComponent(did.slice('did:web:'.length));
-		// パス付きの did:web は atproto では使わない
-		if (!host || host.includes('/') || host.includes(':')) return null;
-		url = `https://${host}/.well-known/did.json`;
-	} else {
-		return null;
-	}
-	try {
-		const res = await fetch(url, { headers: { Accept: 'application/did+json, application/json' } });
-		if (!res.ok) return null;
-		const doc = await res.json() as DidDocument;
-		return doc.id === did ? doc : null;
-	} catch {
-		return null;
-	}
-};
+export const resolveDidDocument: DidResolver = createDidResolver();
 
 export type VerifiedServiceAuth = {
 	did: string;

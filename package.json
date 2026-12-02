@@ -18,7 +18,6 @@
 		"test:spaces": "vitest run tests/spaces"
 	},
 	"devDependencies": {
-		"@atproto/space": "^0.1.0",
 		"@cloudflare/workers-types": "^4.20260628.1",
 		"@playwright/test": "^1.63.0",
 		"@sveltejs/adapter-cloudflare": "^7.2.9",
@@ -38,6 +37,7 @@
 		"@atproto/api": "^0.20.22",
 		"@atproto/crypto": "^0.5.7",
 		"@atproto/oauth-client-browser": "^0.4.3",
+		"@atproto/space": "^0.1.0",
 		"@fontsource/inter": "^5.2.8",
 		"@fontsource/noto-sans-jp": "^5.2.9",
 		"@resvg/resvg-wasm": "^2.6.2",
