@@ -77,7 +77,8 @@ export class SpaceInboxSession {
 	 * 戻り値は取り込んだ(または ack した)件数。
 	 */
 	async importAnonymous(existingIds: Set<string>, ownerHandle: string): Promise<number> {
-		const res = await fetch('/api/inbox/pending-anonymous', { headers: { Accept: 'application/json' } });
+		const owner = encodeURIComponent(this.ownerDid);
+		const res = await fetch(`/api/inbox/pending-anonymous?owner=${owner}`, { headers: { Accept: 'application/json' } });
 		if (!res.ok) throw new Error(`pending-anonymous ${res.status}`);
 		const { messages } = await res.json() as { messages: PendingAnonymous[] };
 		let done = 0;
@@ -85,7 +86,7 @@ export class SpaceInboxSession {
 			if (!existingIds.has(m.id)) {
 				const images = [];
 				for (const url of m.imageUrls.slice(0, 4)) {
-					const imgRes = await fetch(url);
+				const imgRes = await fetch(url, { cache: 'no-store' });
 					if (imgRes.status === 404) continue;
 					if (!imgRes.ok) throw new Error(`image ${imgRes.status}`);
 					const blob = await imgRes.blob();
@@ -103,7 +104,7 @@ export class SpaceInboxSession {
 				});
 				if (m.isRead) await putInboxState(this.auth, m.id, { read: true });
 			}
-			const ack = await fetch(`/api/messages/${m.id}/import-ack`, { method: 'POST' });
+			const ack = await fetch(`/api/messages/${m.id}/import-ack?owner=${owner}`, { method: 'POST' });
 			if (!ack.ok) throw new Error(`import-ack ${ack.status}`);
 			done++;
 		}

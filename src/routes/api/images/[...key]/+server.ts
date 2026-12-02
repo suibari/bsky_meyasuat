@@ -26,7 +26,7 @@ export const GET: RequestHandler = async ({ params, platform, locals }) => {
 	return new Response(obj.body as unknown as ReadableStream, {
 		headers: {
 			'Content-Type': contentType,
-			'Cache-Control': 'private, max-age=3600',
+			'Cache-Control': 'no-store',
 			'X-Content-Type-Options': 'nosniff'
 		}
 	});

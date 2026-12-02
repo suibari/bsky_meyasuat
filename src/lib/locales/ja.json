@@ -30,6 +30,7 @@
 	"submit.named_private_notice": "回答されるまでは{name}さんだけが読めます。回答されると、質問文と画像は回答とあわせて公開されます。",
 	"submit.named_space_permission": "{name}さんは非公開の受信箱を使っています。非公開で送るには追加の許可が必要です（許可しない場合は上記のとおり公開で送られます）。",
 	"submit.named_space_permission_button": "許可して非公開で送れるようにする",
+	"submit.named_space_retry": "非公開の受信箱を再確認する",
 	"submit.body_placeholder_named_required": "メッセージを送れます（最大10000文字）",
 	"submit.button": "送信する",
 	"submit.sending": "送信中...",

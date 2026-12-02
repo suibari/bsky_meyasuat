@@ -61,14 +61,17 @@ function hasRememberedSpaceScope(): boolean {
 export async function startSignIn(
 	appUrl: string,
 	handle: string,
-	opts: { state?: string; withSpace?: boolean } = {}
+	opts: { state?: string; withSpace?: boolean; expectedDid?: string } = {}
 ): Promise<void> {
 	const withSpace = opts.withSpace ?? hasRememberedSpaceScope();
 	if (withSpace) rememberSpaceScope();
 	const client = await createOAuthClient(appUrl);
+	const state = opts.expectedDid
+		? JSON.stringify({ redirectTo: opts.state ?? '', expectedDid: opts.expectedDid })
+		: opts.state;
 	await client.signIn(handle, {
 		scope: withSpace ? MEYASUAT_FULL_SCOPE : MEYASUAT_OAUTH_SCOPE,
-		...(opts.state ? { state: opts.state } : {})
+		...(state ? { state } : {})
 	});
 }
 
@@ -78,11 +81,17 @@ export async function startSignIn(
 export async function restoreSession(appUrl: string, did: string): Promise<OAuthSession> {
 	const client = await createOAuthClient(appUrl);
 	try {
-		return await client.restore(did);
+		const session = await client.restore(did);
+		if (session.did !== did) throw new Error('OAuth session subject does not match requested account');
+		return session;
 	} catch (e) {
 		const { isExpectedSessionError } = await import('@atproto/oauth-client-browser');
 		if (isExpectedSessionError(e) && typeof window !== 'undefined') {
-			window.location.href = '/api/auth/logout';
+			const form = new FormData();
+			form.set('did', did);
+			await fetch('/api/auth/logout', { method: 'POST', body: form, redirect: 'manual' })
+				.then(() => { window.location.href = '/'; })
+				.catch(() => {});
 		}
 		throw e;
 	}
@@ -99,14 +108,10 @@ export function toSpaceAuth(session: OAuthSession): SpaceAuth {
 
 /** このセッションのトークンに Spaces のスコープが含まれているか。 */
 export async function hasSpaceScope(session: OAuthSession): Promise<boolean> {
-	try {
-		const { scope } = await session.getTokenInfo(false);
-		const ok = grantsSpaceScope(scope, session.did);
-		if (ok) rememberSpaceScope();
-		return ok;
-	} catch {
-		return false;
-	}
+	const { scope } = await session.getTokenInfo(false);
+	const ok = grantsSpaceScope(scope, session.did);
+	if (ok) rememberSpaceScope();
+	return ok;
 }
 
 type ParsedAtUri = {

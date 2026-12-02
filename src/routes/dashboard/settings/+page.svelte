@@ -94,7 +94,7 @@
 			const { createBoxSpace, probeSpacesSupport } = await import('$lib/client/space.js');
 			const session = await restoreSession(data.appUrl, data.user.did);
 			if (!(await hasSpaceScope(session))) {
-				await startSignIn(data.appUrl, data.user.did, { state: '/dashboard/settings?enable_private_inbox=1', withSpace: true });
+				await startSignIn(data.appUrl, data.user.did, { state: '/dashboard/settings?enable_private_inbox=1', withSpace: true, expectedDid: data.user.did });
 				return;
 			}
 			const auth = toSpaceAuth(session);

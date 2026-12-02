@@ -18,16 +18,19 @@ export const actions: Actions = {
 		if (!env) error(503, 'Service unavailable');
 
 		const fd = await request.formData();
-		const token = (fd.get('token') as string | null)?.trim() ?? '';
-		if (!token) error(400, 'Missing token');
-		const redirectTo = isSafeRedirect((fd.get('redirect_to') as string | null)?.trim());
+		const token = fd.get('token');
+		const oauthDid = fd.get('did');
+		if (typeof token !== 'string' || !token.trim()) error(400, 'Missing token');
+		if (typeof oauthDid !== 'string' || !oauthDid) error(400, 'Missing OAuth subject');
+		const requestedRedirect = fd.get('redirect_to');
+		const redirectTo = isSafeRedirect(typeof requestedRedirect === 'string' ? requestedRedirect.trim() : null);
 
 		// ブラウザがユーザーのPDSから取得したサービス認証JWTを検証し、本人のDIDを確定する。
 		// クライアントが送ってきたDIDをそのまま信用してはならない。
 		let did: string;
 		let handle: string | null;
 		try {
-			const verified = await verifyServiceAuthJwt(token, {
+			const verified = await verifyServiceAuthJwt(token.trim(), {
 				aud: appServiceDid(env.PUBLIC_APP_URL),
 				lxm: CREATE_SESSION_LXM,
 				maxTtlSeconds: SERVICE_AUTH_TTL_SECONDS
@@ -41,6 +44,7 @@ export const actions: Actions = {
 			}
 			throw e;
 		}
+		if (did !== oauthDid) error(401, 'Service auth issuer does not match OAuth subject');
 		if (!handle || !(await isHandleVerifiedForDid(handle, did))) error(401, 'Could not verify handle');
 
 		// プロフィールを取得（表示名・アバター）
@@ -62,6 +66,7 @@ export const actions: Actions = {
 
 		// sessions 作成
 		const session = await createSession(env, did);
+		if (session.userDid !== did) error(502, 'Session subject does not match verified issuer');
 
 		// HMAC 署名付き Cookie を発行（cookies.set() で確実に設定 + 同一レスポンスでリダイレクト）
 		const cookieValue = await makeCookieValue(session.sessionId, env.SESSION_SECRET);
