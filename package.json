@@ -14,9 +14,11 @@
 		"test:watch": "vitest",
 		"test:e2e": "playwright test",
 		"generate:landing-ogp": "node scripts/generate-landing-ogp.mjs",
-		"generate:title-images": "node scripts/generate-title-images.mjs"
+		"generate:title-images": "node scripts/generate-title-images.mjs",
+		"test:spaces": "vitest run tests/spaces"
 	},
 	"devDependencies": {
+		"@atproto/space": "^0.1.0",
 		"@cloudflare/workers-types": "^4.20260628.1",
 		"@playwright/test": "^1.63.0",
 		"@sveltejs/adapter-cloudflare": "^7.2.9",
