@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { t } from 'svelte-i18n';
+	import { page } from '$app/state';
 	import { enhance } from '$app/forms';
 	import { goto } from '$app/navigation';
 	import type { SubmitFunction } from '@sveltejs/kit';
@@ -55,6 +57,7 @@
 		boxName: string | null;
 		colorTheme: string | null;
 		backgroundImage: unknown;
+		inbox: 'space' | null;
 	}>) {
 		try {
 			const { putConfigRecord } = await import('$lib/client/oauthClient.js');
@@ -68,6 +71,46 @@
 		} catch (e) {
 			console.error('Failed to sync config to PDS', e);
 			throw e;
+		}
+	}
+
+	// 非公開の受信箱(ATproto Spaces)。オプトインで始め、やめる導線はまだ無い(space 内の質問を読めなくなるため)
+	let privateInbox = $state(data.user.inbox === 'space');
+	let privateInboxWorking = $state(false);
+	let privateInboxError = $state('');
+
+	onMount(() => {
+		// 追加の許可を取りに OAuth へ出て戻ってきたら、そのまま開始する
+		if (!privateInbox && page.url.searchParams.get('enable_private_inbox') === '1') {
+			void enablePrivateInbox();
+		}
+	});
+
+	async function enablePrivateInbox() {
+		privateInboxError = '';
+		privateInboxWorking = true;
+		try {
+			const { restoreSession, hasSpaceScope, toSpaceAuth, startSignIn } = await import('$lib/client/oauthClient.js');
+			const { createBoxSpace, probeSpacesSupport } = await import('$lib/client/space.js');
+			const session = await restoreSession(data.appUrl, data.user.did);
+			if (!(await hasSpaceScope(session))) {
+				await startSignIn(data.appUrl, data.user.did, { state: '/dashboard/settings?enable_private_inbox=1', withSpace: true });
+				return;
+			}
+			const auth = toSpaceAuth(session);
+			if (!(await probeSpacesSupport(auth))) {
+				privateInboxError = $t('settings.private_inbox_unsupported');
+				return;
+			}
+			await createBoxSpace(auth);
+			await syncConfigToPds({ inbox: 'space' });
+			privateInbox = true;
+			await goto('/dashboard/settings', { replaceState: true, invalidateAll: true });
+		} catch (e) {
+			console.error('Failed to enable private inbox', e);
+			privateInboxError = $t('settings.private_inbox_error');
+		} finally {
+			privateInboxWorking = false;
 		}
 	}
 
@@ -407,6 +450,9 @@
 					</div>
 					<ToggleSwitch name="require_named_enabled" bind:checked={requireNamedEnabled} disabled={boxSettingsSaving} />
 				</label>
+				{#if requireNamedEnabled}
+					<p class="text-xs text-amber-400 mt-2">{$t('settings.require_named_public_note')}</p>
+				{/if}
 			</div>
 
 			{#if boxSettingsError}
@@ -424,6 +470,28 @@
 				{$t('settings.save')}
 			</button>
 		</form>
+	</section>
+
+	<!-- 非公開の受信箱 -->
+	<section class="bg-slate-900 rounded-2xl border border-slate-800 p-5 mb-4">
+		<h2 class="font-semibold text-slate-200 mb-2">{$t('settings.private_inbox')}</h2>
+		<p class="text-xs text-slate-400 mb-3">{$t('settings.private_inbox_description')}</p>
+		{#if privateInbox}
+			<p class="text-sm text-emerald-400">{$t('settings.private_inbox_enabled')}</p>
+		{:else}
+			<p class="text-xs text-slate-500 mb-3">{$t('settings.private_inbox_permission_note')}</p>
+			<button
+				onclick={enablePrivateInbox}
+				disabled={privateInboxWorking}
+				class="flex items-center gap-2 text-sm bg-cyan-600 hover:bg-cyan-700 disabled:opacity-60 text-white px-4 py-2 rounded-lg transition-colors"
+			>
+				{#if privateInboxWorking}<Spinner />{/if}
+				{$t('settings.private_inbox_enable')}
+			</button>
+		{/if}
+		{#if privateInboxError}
+			<p class="mt-3 text-xs text-amber-400 bg-amber-950 rounded-lg px-3 py-2">{privateInboxError}</p>
+		{/if}
 	</section>
 
 	<!-- 通知 -->

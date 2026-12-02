@@ -1,6 +1,8 @@
-import type { BrowserOAuthClient } from '@atproto/oauth-client-browser';
+import type { BrowserOAuthClient, OAuthSession } from '@atproto/oauth-client-browser';
+import type { SpaceAuth } from '$lib/client/space.js';
 import { Agent } from '@atproto/api';
-import { MEYASUAT_OAUTH_SCOPE } from '$lib/oauthScope.js';
+import { env as publicEnv } from '$env/dynamic/public';
+import { grantsSpaceScope, MEYASUAT_CLIENT_SCOPE, MEYASUAT_FULL_SCOPE, MEYASUAT_OAUTH_SCOPE } from '$lib/oauthScope.js';
 
 type OAuthClientLocation = Pick<Location, 'origin' | 'port'>;
 
@@ -16,7 +18,7 @@ export function buildOAuthClientId(appUrl: string, currentLocation: OAuthClientL
 	const redirectUri = `http://127.0.0.1${port ? ':' + port : ''}/oauth/callback`;
 	const params = new URLSearchParams({
 		redirect_uri: redirectUri,
-		scope: MEYASUAT_OAUTH_SCOPE
+		scope: MEYASUAT_CLIENT_SCOPE
 	});
 	return `http://localhost?${params.toString()}`;
 }
@@ -24,26 +26,86 @@ export function buildOAuthClientId(appUrl: string, currentLocation: OAuthClientL
 export async function createOAuthClient(appUrl: string): Promise<BrowserOAuthClient> {
 	const { BrowserOAuthClient } = await import('@atproto/oauth-client-browser');
 	const clientId = buildOAuthClientId(appUrl, location);
+	// 開発(scripts/spaces-devnet)でだけ、ローカルの PLC・PDS に向ける。ループバックのクライアントでは
+	// http の PDS を許す(本番の https のクライアントでは常に false)
+	const local = clientId.startsWith('http://localhost');
 	return BrowserOAuthClient.load({
 		clientId,
-		handleResolver: 'https://bsky.social'
+		handleResolver: publicEnv.PUBLIC_HANDLE_RESOLVER_URL || 'https://bsky.social',
+		...(publicEnv.PUBLIC_PLC_URL ? { plcDirectoryUrl: publicEnv.PUBLIC_PLC_URL } : {}),
+		allowHttp: local
+	});
+}
+
+// 非公開の受信箱(Spaces)のスコープをこのブラウザで取ったことがあるか。次回以降のログインでも
+// 同じスコープを求めるために覚えておく(取らなかった人には基本スコープだけを求める)。
+const SPACE_SCOPE_STORAGE_KEY = 'meyasuat:space-scope';
+
+function rememberSpaceScope(): void {
+	try {
+		localStorage.setItem(SPACE_SCOPE_STORAGE_KEY, '1');
+	} catch {
+		// ストレージが使えない環境では覚えない(次回のログインで再度オプトインが要るだけ)
+	}
+}
+
+function hasRememberedSpaceScope(): boolean {
+	try {
+		return localStorage.getItem(SPACE_SCOPE_STORAGE_KEY) === '1';
+	} catch {
+		return false;
+	}
+}
+
+/** ログイン(OAuth のリダイレクト)を始める。withSpace で Spaces のスコープも求める。 */
+export async function startSignIn(
+	appUrl: string,
+	handle: string,
+	opts: { state?: string; withSpace?: boolean } = {}
+): Promise<void> {
+	const withSpace = opts.withSpace ?? hasRememberedSpaceScope();
+	if (withSpace) rememberSpaceScope();
+	const client = await createOAuthClient(appUrl);
+	await client.signIn(handle, {
+		scope: withSpace ? MEYASUAT_FULL_SCOPE : MEYASUAT_OAUTH_SCOPE,
+		...(opts.state ? { state: opts.state } : {})
 	});
 }
 
 // ローカルに保存されたOAuthセッションが壊れている/削除されている場合(TokenRefreshError等)、
 // 同じdidに対するPDS呼び出しは以後すべて同じ理由で失敗し続ける。復旧できないため、
 // アプリのセッションも強制的に破棄してログイン画面へ戻す。
-export async function restoreAgent(appUrl: string, did: string): Promise<Agent> {
+export async function restoreSession(appUrl: string, did: string): Promise<OAuthSession> {
 	const client = await createOAuthClient(appUrl);
 	try {
-		const session = await client.restore(did);
-		return new Agent(session);
+		return await client.restore(did);
 	} catch (e) {
 		const { isExpectedSessionError } = await import('@atproto/oauth-client-browser');
 		if (isExpectedSessionError(e) && typeof window !== 'undefined') {
 			window.location.href = '/api/auth/logout';
 		}
 		throw e;
+	}
+}
+
+export async function restoreAgent(appUrl: string, did: string): Promise<Agent> {
+	return new Agent(await restoreSession(appUrl, did));
+}
+
+/** OAuth セッションを space クライアント用の認証付き呼び出しにする。 */
+export function toSpaceAuth(session: OAuthSession): SpaceAuth {
+	return { did: session.did, fetch: (pathname, init) => session.fetchHandler(pathname, init) };
+}
+
+/** このセッションのトークンに Spaces のスコープが含まれているか。 */
+export async function hasSpaceScope(session: OAuthSession): Promise<boolean> {
+	try {
+		const { scope } = await session.getTokenInfo(false);
+		const ok = grantsSpaceScope(scope, session.did);
+		if (ok) rememberSpaceScope();
+		return ok;
+	} catch {
+		return false;
 	}
 }
 
@@ -69,6 +131,8 @@ export type ConfigRecordFields = {
 	boxName: string | null;
 	colorTheme?: string | null;
 	backgroundImage?: unknown;
+	// undefined なら既存レコードの値を引き継ぐ。null で非公開の受信箱をやめる
+	inbox?: 'space' | null;
 };
 
 export type PdsImage = {
@@ -178,6 +242,7 @@ export async function putConfigRecord(appUrl: string, did: string, config: Confi
 
 	const colorTheme = config.colorTheme !== undefined ? config.colorTheme : (existingValue?.colorTheme as string | undefined) ?? null;
 	const backgroundImage = config.backgroundImage !== undefined ? config.backgroundImage : existingValue?.backgroundImage ?? null;
+	const inbox = config.inbox !== undefined ? config.inbox : existingValue?.inbox === 'space' ? 'space' : null;
 
 	await agent.com.atproto.repo.putRecord({
 		repo: did,
@@ -191,6 +256,7 @@ export async function putConfigRecord(appUrl: string, did: string, config: Confi
 			...(config.boxName ? { boxName: config.boxName } : {}),
 			...(colorTheme ? { colorTheme } : {}),
 			...(backgroundImage ? { backgroundImage } : {}),
+			...(inbox ? { inbox } : {}),
 			createdAt
 		}
 	});

@@ -12,6 +12,8 @@ export type User = {
 	boxName: string | null;
 	colorTheme: string | null;
 	backgroundImageCid: string | null;
+	// 'space' なら記名の質問は箱主の受信箱 space へ(docs/atproto-spaces.md)
+	inbox: 'space' | null;
 	ogVersion: string;
 	createdAt: string;
 	updatedAt: string;
@@ -82,6 +84,7 @@ function toUser(row: Record<string, unknown>): User {
 		boxName: typeof row.box_name === 'string' ? row.box_name : null,
 		colorTheme: null,
 		backgroundImageCid: null,
+		inbox: null,
 		ogVersion: 'default-nobg',
 		createdAt: row.created_at as string,
 		updatedAt: row.updated_at as string
@@ -98,7 +101,7 @@ function readNullableString(value: unknown, fallback: string | null): string | n
 
 type PdsConfigFields = Pick<
 	User,
-	'notifyEnabled' | 'shareHandleEnabled' | 'requireNamedEnabled' | 'boxName' | 'colorTheme' | 'backgroundImageCid'
+	'notifyEnabled' | 'shareHandleEnabled' | 'requireNamedEnabled' | 'boxName' | 'colorTheme' | 'backgroundImageCid' | 'inbox'
 >;
 
 function computeOgVersion(colorTheme: string | null, backgroundImageCid: string | null): string {
@@ -115,7 +118,8 @@ async function getConfigByDid(did: string, fallback: PdsConfigFields): Promise<P
 			requireNamedEnabled: readBoolean(record.value.requireNamedEnabled, fallback.requireNamedEnabled),
 			boxName: readNullableString(record.value.boxName, fallback.boxName),
 			colorTheme: readNullableString(record.value.colorTheme, fallback.colorTheme),
-			backgroundImageCid: extractCid(record.value.backgroundImage) ?? fallback.backgroundImageCid
+			backgroundImageCid: extractCid(record.value.backgroundImage) ?? fallback.backgroundImageCid,
+			inbox: record.value.inbox === 'space' ? 'space' : null
 		};
 	} catch {
 		return fallback;
@@ -129,7 +133,8 @@ async function withPdsConfig(user: User): Promise<User> {
 		requireNamedEnabled: user.requireNamedEnabled,
 		boxName: user.boxName,
 		colorTheme: user.colorTheme,
-		backgroundImageCid: user.backgroundImageCid
+		backgroundImageCid: user.backgroundImageCid,
+		inbox: user.inbox
 	});
 	return {
 		...user,
@@ -259,9 +264,10 @@ export async function deleteSession(env: Env, sessionId: string): Promise<void> 
 
 export async function createMessage(
 	env: Env,
-	data: { creatorDid: string; body: string; imageKeys: string[] }
+	data: { id: string; creatorDid: string; body: string; imageKeys: string[] }
 ): Promise<Message> {
 	const body = {
+		id: data.id,
 		creator_did: data.creatorDid,
 		body: data.body,
 		image_keys: data.imageKeys
@@ -299,6 +305,18 @@ export async function getMessageById(env: Env, id: string): Promise<Message | nu
 	if (!res.ok) return null;
 	const rows = await res.json() as Record<string, unknown>[];
 	return rows[0] ? toMessage(rows[0]) : null;
+}
+
+// 指定ユーザー宛てのメッセージに、このR2画像キーが含まれているか。
+export async function creatorOwnsImageKey(env: Env, creatorDid: string, key: string): Promise<boolean> {
+	const contains = `{${JSON.stringify(key)}}`;
+	const res = await fetch(
+		`${env.POSTGREST_URL}/messages?creator_did=eq.${encodeURIComponent(creatorDid)}&image_keys=cs.${encodeURIComponent(contains)}&select=id&limit=1`,
+		{ headers: headers(env) }
+	);
+	if (!res.ok) return false;
+	const rows = await res.json() as unknown[];
+	return rows.length > 0;
 }
 
 export async function markMessageRead(env: Env, id: string, creatorDid: string): Promise<void> {
@@ -344,7 +362,8 @@ export async function updateMessageQuestionRef(
 	uri: string
 ): Promise<boolean> {
 	const res = await fetch(
-		`${env.POSTGREST_URL}/messages?id=eq.${encodeURIComponent(id)}`,
+		// 既に紐付いたメッセージや回答済みのメッセージは上書きしない
+		`${env.POSTGREST_URL}/messages?id=eq.${encodeURIComponent(id)}&question_record_uri=is.null&answer_record_uri=is.null`,
 		{
 			method: 'PATCH',
 			headers: { ...headers(env), Prefer: 'return=representation' },
@@ -422,4 +441,14 @@ export async function logRateLimit(env: Env, ipHash: string, creatorDid: string)
 		headers: { ...headers(env), Prefer: 'return=minimal' },
 		body: JSON.stringify({ ip_hash: ipHash, creator_did: creatorDid })
 	});
+}
+
+// レート制限の判定に使わなくなった古いログを削除する。IPハッシュを必要以上に保持しないため。
+export async function purgeRateLimitLog(env: Env, olderThanMs: number): Promise<void> {
+	const before = new Date(Date.now() - olderThanMs).toISOString();
+	const res = await fetch(
+		`${env.POSTGREST_URL}/rate_limit_log?created_at=lt.${encodeURIComponent(before)}`,
+		{ method: 'DELETE', headers: { ...headers(env), Prefer: 'return=minimal' } }
+	);
+	if (!res.ok) console.warn('[rate-limit] purge failed', { status: res.status });
 }

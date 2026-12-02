@@ -1,0 +1,13 @@
+{
+	"name": "meyasuat-spaces-devnet",
+	"private": true,
+	"type": "module",
+	"description": "Spaces の結合試験用に、ローカルの PLC と PDS(@atproto/pds 0.6.0)を立てる。アプリの依存には入れない(dev-env はネイティブビルドが要るため)。",
+	"scripts": {
+		"start": "PDS_DISABLE_SSRF_PROTECTION=true tsx devnet.mts"
+	},
+	"dependencies": {
+		"@atproto/dev-env": "0.7.27",
+		"tsx": "^4.23.15"
+	}
+}

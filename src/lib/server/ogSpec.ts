@@ -1,7 +1,7 @@
 import { error } from '@sveltejs/kit';
 import type { User } from '$lib/server/db.js';
 import { getMessageById, getUserByDid, resolveCreatorByHandle } from '$lib/server/db.js';
-import { getAnsweredMessageFromPdsById, resolveAnsweredContent, resolveQuestionContent } from '$lib/server/pdsSync.js';
+import { canViewMessage, getAnsweredMessageFromPdsById, resolveAnsweredContent, resolveQuestionContent } from '$lib/server/pdsSync.js';
 import { buildBlobCdnUrl } from '$lib/server/messageImages.js';
 import type { OgSpec } from '$lib/og/core.js';
 
@@ -34,7 +34,8 @@ export async function resolveMessageOgSpec(
 	env: Env,
 	handle: string,
 	messageId: string,
-	appUrl: string
+	appUrl: string,
+	viewerDid: string | null
 ): Promise<ResolvedOgSpec> {
 	const creator = await resolveCreatorByHandle(env, handle);
 	if (!creator) error(404, 'Creator not found');
@@ -44,6 +45,8 @@ export async function resolveMessageOgSpec(
 		message = await getAnsweredMessageFromPdsById(env, creator.did, appUrl, messageId);
 	}
 	if (!message || message.creatorDid !== creator.did) error(404, 'Not found');
+	// 未回答メッセージの本文をOGP画像として第三者に描画しない
+	if (!canViewMessage(message, viewerDid)) error(404, 'Not found');
 
 	const resolved = message.answerRecordUri
 		? await resolveAnsweredContent(env, message)

@@ -3,7 +3,7 @@
 	import { onMount } from 'svelte';
 	import { t } from 'svelte-i18n';
 	import { PUBLIC_APP_URL } from '$env/static/public';
-	import { createOAuthClient } from '$lib/client/oauthClient.js';
+	import { startSignIn } from '$lib/client/oauthClient.js';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -44,8 +44,7 @@
 		loading = true;
 		error = '';
 		try {
-			const client = await createOAuthClient(data.appUrl);
-			await client.signIn(h, data.redirectTo ? { state: data.redirectTo } : undefined);
+			await startSignIn(data.appUrl, h, data.redirectTo ? { state: data.redirectTo } : {});
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Unknown error';
 			loading = false;

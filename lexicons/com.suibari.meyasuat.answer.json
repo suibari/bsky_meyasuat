@@ -8,7 +8,12 @@
 			"key": "tid",
 			"record": {
 				"type": "object",
-				"required": ["question", "answer", "url", "createdAt"],
+				"required": [
+					"question",
+					"answer",
+					"url",
+					"createdAt"
+				],
 				"properties": {
 					"subject": {
 						"type": "string",
@@ -19,24 +24,35 @@
 						"type": "string",
 						"maxLength": 30000,
 						"maxGraphemes": 10000,
-						"description": "Text snapshot of the question being answered."
+						"description": "Text snapshot of the question being answered. Authoritative for anonymous questions and for questions from a private inbox."
 					},
 					"questionRef": {
 						"type": "ref",
 						"ref": "com.atproto.repo.strongRef",
 						"description": "Optional strong reference to the asker's own com.suibari.meyasuat.question record, when one exists."
 					},
+					"spaceQuestionRef": {
+						"type": "ref",
+						"ref": "#spaceRecordRef",
+						"description": "Reference to the question record in the box owner's com.suibari.meyasuat.box space, which public readers cannot fetch. The question and images fields hold the public snapshot."
+					},
 					"images": {
 						"type": "array",
 						"maxLength": 4,
-						"description": "Image snapshots of an anonymous question, copied into the box owner's repo when the answer is posted.",
+						"description": "Image snapshots of the question, copied into the box owner's public repo when the answer is posted (anonymous questions and questions from a private inbox).",
 						"items": {
 							"type": "object",
-							"required": ["image"],
+							"required": [
+								"image"
+							],
 							"properties": {
 								"image": {
 									"type": "blob",
-									"accept": ["image/jpeg", "image/png", "image/webp"],
+									"accept": [
+										"image/jpeg",
+										"image/png",
+										"image/webp"
+									],
 									"maxSize": 1000000
 								},
 								"alt": {
@@ -61,6 +77,24 @@
 						"type": "string",
 						"format": "datetime"
 					}
+				}
+			}
+		},
+		"spaceRecordRef": {
+			"type": "object",
+			"description": "A strong reference to a record in a permissioned space (at:space/... URI).",
+			"required": [
+				"uri",
+				"cid"
+			],
+			"properties": {
+				"uri": {
+					"type": "string",
+					"description": "at:space/{authority}/{spaceType}/{skey}/{author}/{collection}/{rkey}"
+				},
+				"cid": {
+					"type": "string",
+					"format": "cid"
 				}
 			}
 		}

@@ -1,10 +1,11 @@
 import type { RequestHandler } from './$types';
 import { json, error } from '@sveltejs/kit';
-import { getUserByDid, createMessage, checkRateLimit, logRateLimit, PostgrestError } from '$lib/server/db.js';
+import { getUserByDid, createMessage, checkRateLimit, logRateLimit, purgeRateLimitLog, PostgrestError } from '$lib/server/db.js';
 import { uploadToR2, messageImageKey, getTotalR2Bytes } from '$lib/server/r2.js';
 import { isTurnstileEnabled, verifyTurnstile } from '$lib/server/turnstile.js';
 import { notifyCreator } from '$lib/server/bot.js';
 import { checkModeration } from '$lib/server/moderation.js';
+import { makeQuestionClaimToken } from '$lib/server/session.js';
 
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000; // 1時間
 const RATE_LIMIT_MAX = 5;
@@ -18,7 +19,55 @@ async function hashIp(ip: string, secret: string): Promise<string> {
 	return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export const POST: RequestHandler = async ({ request, platform, url }) => {
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type Env = App.Platform['env'];
+
+async function checkTurnstileAndRateLimit(request: Request, url: URL, env: Env, turnstileToken: string, creatorDid: string): Promise<string> {
+	const ip = request.headers.get('CF-Connecting-IP') ?? '';
+	if (isTurnstileEnabled(url)) {
+		const turnstileOk = await verifyTurnstile(env.TURNSTILE_SECRET_KEY, turnstileToken, ip || undefined);
+		if (!turnstileOk) error(403, 'Turnstile verification failed');
+	}
+	const ipHash = await hashIp(ip || 'unknown', env.SESSION_SECRET);
+	const allowed = await checkRateLimit(env, ipHash, creatorDid, RATE_LIMIT_WINDOW_MS, RATE_LIMIT_MAX);
+	if (!allowed) error(429, 'Rate limit exceeded');
+	return ipHash;
+}
+
+// 記名の質問を送信者が箱主の受信箱 space に書いた後に呼ばれる。サーバーは本文を受け取らず、
+// Turnstile・レート制限・通知だけを行い、DBにも保存しない(docs/atproto-spaces.md 3.2)。
+async function handleSpaceSubmit(opts: {
+	request: Request;
+	url: URL;
+	env: Env;
+	ctx: App.Platform['context'] | undefined;
+	locals: App.Locals;
+	creatorDid: string;
+	senderDid: string | null;
+	turnstileToken: string;
+	messageId: string;
+}): Promise<Response> {
+	const { request, url, env, ctx, locals, creatorDid, senderDid, turnstileToken, messageId } = opts;
+	if (!locals.user || senderDid !== locals.user.did) error(401, 'Sign-in required');
+	if (!creatorDid.startsWith('did:')) error(400, 'Invalid creator');
+	if (!UUID_RE.test(messageId)) error(400, 'Invalid message id');
+
+	const ipHash = await checkTurnstileAndRateLimit(request, url, env, turnstileToken, creatorDid);
+
+	const creator = await getUserByDid(env, creatorDid);
+	if (!creator) error(404, 'Creator not found');
+	if (creator.inbox !== 'space') error(409, 'Creator has no private inbox');
+
+	await logRateLimit(env, ipHash, creatorDid);
+	if (ctx) ctx.waitUntil(purgeRateLimitLog(env, RATE_LIMIT_WINDOW_MS));
+	if (creator.notifyEnabled && ctx) {
+		ctx.waitUntil(notifyCreator(env, messageId, creator.did, creator.handle, creator.boxName, null));
+	}
+	return json({ ok: true, messageId });
+}
+
+export const POST: RequestHandler = async ({ request, platform, url, locals }) => {
 	const env = platform?.env;
 	const ctx = platform?.context;
 	if (!env) error(503, 'Service unavailable');
@@ -30,25 +79,24 @@ export const POST: RequestHandler = async ({ request, platform, url }) => {
 	const turnstileToken = (fd.get('turnstile_token') as string | null) ?? '';
 	const imageFiles = fd.getAll('images') as File[];
 	const prefersPdsImages = !!senderDid;
+	// space: 記名の質問を送信者が箱主の受信箱 space に書いた後の通知依頼。本文は受け取らない
+	const spaceMode = fd.get('mode') === 'space';
+	const spaceMessageId = (fd.get('message_id') as string | null) ?? '';
+
+	if (spaceMode) {
+		return handleSpaceSubmit({ request, url, env, ctx, locals, creatorDid, senderDid, turnstileToken, messageId: spaceMessageId });
+	}
 
 	// バリデーション
 	if (!body) error(400, 'Message body is required');
 	if (body.length > 10000) error(400, 'Message too long');
 	if (!creatorDid.startsWith('did:')) error(400, 'Invalid creator');
-	if (senderDid && !senderDid.startsWith('did:')) error(400, 'Invalid sender');
+	// 記名送信はログイン中の本人としてのみ受け付ける(他人のDIDを名乗って記名必須をすり抜けさせない)
+	if (senderDid && senderDid !== locals.user?.did) error(401, 'Sign-in required');
 	if (imageFiles.length > 4) error(400, 'Too many images');
 
-	// Turnstile 検証
-	const ip = request.headers.get('CF-Connecting-IP') ?? '';
-	if (isTurnstileEnabled(url)) {
-		const turnstileOk = await verifyTurnstile(env.TURNSTILE_SECRET_KEY, turnstileToken, ip || undefined);
-		if (!turnstileOk) error(403, 'Turnstile verification failed');
-	}
-
-	// IP レートリミット
-	const ipHash = await hashIp(ip || 'unknown', env.SESSION_SECRET);
-	const allowed = await checkRateLimit(env, ipHash, creatorDid, RATE_LIMIT_WINDOW_MS, RATE_LIMIT_MAX);
-	if (!allowed) error(429, 'Rate limit exceeded');
+	// Turnstile 検証と IP レートリミット
+	const ipHash = await checkTurnstileAndRateLimit(request, url, env, turnstileToken, creatorDid);
 
 	// 募集者存在確認
 	const creator = await getUserByDid(env, creatorDid);
@@ -90,10 +138,11 @@ export const POST: RequestHandler = async ({ request, platform, url }) => {
 		}
 	}
 
-	// メッセージ保存 (id を指定して INSERT)
+	// メッセージ保存 (画像キーと同じ id を指定して INSERT)
 	let message;
 	try {
 		message = await createMessage(env, {
+			id: messageId,
 			creatorDid,
 			body: prefersPdsImages ? '' : body,
 			imageKeys
@@ -103,8 +152,9 @@ export const POST: RequestHandler = async ({ request, platform, url }) => {
 		throw e;
 	}
 
-	// レートリミットログ
+	// レートリミットログ。判定窓より古い行は都度削除してIPハッシュを溜めない
 	await logRateLimit(env, ipHash, creatorDid);
+	if (ctx) ctx.waitUntil(purgeRateLimitLog(env, RATE_LIMIT_WINDOW_MS));
 
 	// Bot 通知 (fire-and-forget)
 	if (creator.notifyEnabled && ctx) {
@@ -113,5 +163,8 @@ export const POST: RequestHandler = async ({ request, platform, url }) => {
 		);
 	}
 
-	return json({ ok: true, messageId: message.id });
+	// 記名送信者には、自分のPDSに書いた質問レコードをこのメッセージへ紐付けるためのトークンを渡す
+	const claimToken = senderDid ? await makeQuestionClaimToken(message.id, senderDid, env.SESSION_SECRET) : null;
+
+	return json({ ok: true, messageId: message.id, claimToken });
 };

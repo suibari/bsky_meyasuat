@@ -1,7 +1,9 @@
+import { atprotoServiceUrl, plcUrl } from './atprotoConfig.js';
+
 export async function resolveHandle(handle: string): Promise<{ did: string } | null> {
 	try {
 		const res = await fetch(
-			`https://bsky.social/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(handle)}`
+			`${atprotoServiceUrl()}/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(handle)}`
 		);
 		if (!res.ok) return null;
 		return await res.json() as { did: string };
@@ -10,9 +12,16 @@ export async function resolveHandle(handle: string): Promise<{ did: string } | n
 	}
 }
 
+// DIDドキュメントの alsoKnownAs は本人が自由に書けるため、ハンドルを解決し直して
+// 同じDIDに戻る場合だけ本物のハンドルとみなす(他人のハンドルを名乗って /u/<handle> を乗っ取らせない)。
+export async function isHandleVerifiedForDid(handle: string, did: string): Promise<boolean> {
+	const resolved = await resolveHandle(handle);
+	return resolved?.did === did;
+}
+
 export async function getHandleFromDid(did: string): Promise<string | null> {
 	try {
-		const res = await fetch(`https://plc.directory/${encodeURIComponent(did)}`);
+		const res = await fetch(`${plcUrl()}/${encodeURIComponent(did)}`);
 		if (!res.ok) return null;
 		const doc = await res.json() as { alsoKnownAs?: string[] };
 		const atUri = doc.alsoKnownAs?.find((u) => u.startsWith('at://'));
@@ -63,7 +72,7 @@ export async function syncUserHandle(
 ): Promise<void> {
 	const { updateUser } = await import('./db.js');
 	const handle = await getHandleFromDid(did);
-	if (handle) {
+	if (handle && await isHandleVerifiedForDid(handle, did)) {
 		await updateUser(env, did, { handle });
 	}
 }
@@ -108,7 +117,7 @@ export async function getRecordByAtUri(uri: string): Promise<PdsRecordLookupResu
 		rkey: parsed.rkey
 	});
 
-	const res = await fetch(`https://bsky.social/xrpc/com.atproto.repo.getRecord?${query.toString()}`);
+	const res = await fetch(`${atprotoServiceUrl()}/xrpc/com.atproto.repo.getRecord?${query.toString()}`);
 
 	if (res.ok) {
 		const data = await res.json() as { cid?: string; value?: Record<string, unknown> };
@@ -146,7 +155,7 @@ export async function listRecordsByRepo(
 		});
 		if (cursor) query.set('cursor', cursor);
 
-		const res = await fetch(`https://bsky.social/xrpc/com.atproto.repo.listRecords?${query.toString()}`);
+		const res = await fetch(`${atprotoServiceUrl()}/xrpc/com.atproto.repo.listRecords?${query.toString()}`);
 		if (!res.ok) {
 			throw new Error(`listRecordsByRepo failed: ${res.status}`);
 		}

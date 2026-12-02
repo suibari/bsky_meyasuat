@@ -130,7 +130,8 @@ describe('notifyCreator', () => {
 		const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const { ChatBskyConvoGetConvoForMembers } = await import('@atproto/api');
 		mocks.getConvoForMembers.mockRejectedValue(
-			new ChatBskyConvoGetConvoForMembers.MessagesDisabledError('DM disabled')
+			// モックのエラークラスは文字列を受け取る(実物の XRPCError 引数とは型だけが違う)
+			new (ChatBskyConvoGetConvoForMembers.MessagesDisabledError as unknown as new (m: string) => Error)('DM disabled')
 		);
 
 		await expect(

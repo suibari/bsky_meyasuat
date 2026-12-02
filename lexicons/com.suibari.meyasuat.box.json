@@ -1,0 +1,19 @@
+{
+	"lexicon": 1,
+	"id": "com.suibari.meyasuat.box",
+	"defs": {
+		"main": {
+			"type": "space",
+			"description": "A meyasuat box owner's private inbox. The owner is the space authority and the only reader. Policy: memberspace with publicWrite (any account may write its own questions) and no publicRead. Signed-in senders write com.suibari.meyasuat.question records to their own repo in this space; the owner imports anonymous questions into their own repo and keeps per-question state in com.suibari.meyasuat.inboxState. The space key is always self.",
+			"key": "literal:self",
+			"title": "めやすあっとの受信箱",
+			"title:lang": {
+				"en": "meyasuat inbox"
+			},
+			"collections": [
+				"com.suibari.meyasuat.question",
+				"com.suibari.meyasuat.inboxState"
+			]
+		}
+	}
+}

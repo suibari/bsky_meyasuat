@@ -1,13 +1,15 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { t } from 'svelte-i18n';
+	import { Agent } from '@atproto/api';
 	import { createOAuthClient } from '$lib/client/oauthClient.js';
+	import { appServiceDid, CREATE_SESSION_LXM, SERVICE_AUTH_TTL_SECONDS } from '$lib/serviceAuth.js';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
 	let error = $state('');
 	let formEl: HTMLFormElement;
-	let didInput: HTMLInputElement;
+	let tokenInput: HTMLInputElement;
 	let redirectToInput: HTMLInputElement;
 
 	onMount(async () => {
@@ -15,9 +17,18 @@
 			const client = await createOAuthClient(data.appUrl);
 			const result = await client.callback(new URLSearchParams(location.hash.slice(1)));
 
+			// 本人確認用に、ユーザーのPDSが署名したサービス認証JWTを取得してサーバーへ渡す。
+			// サーバーはDIDではなくこのJWTの署名を検証してセッションを発行する。
+			const agent = new Agent(result.session);
+			const { data: serviceAuth } = await agent.com.atproto.server.getServiceAuth({
+				aud: appServiceDid(data.appUrl),
+				lxm: CREATE_SESSION_LXM,
+				exp: Math.floor(Date.now() / 1000) + SERVICE_AUTH_TTL_SECONDS
+			});
+
 			// ネイティブフォームを POST し、サーバーが Set-Cookie + 302 を
 			// 同一レスポンスで返すことで、Cookie 設定とナビゲーションを原子的に行う。
-			didInput.value = result.session.did;
+			tokenInput.value = serviceAuth.token;
 			redirectToInput.value = result.state ?? '';
 			formEl.submit();
 		} catch (e) {
@@ -32,7 +43,7 @@
 
 <!-- ネイティブ POST 用の隠しフォーム（サーバーアクションでセッション作成 + リダイレクト） -->
 <form method="POST" bind:this={formEl} style="display:none">
-	<input type="hidden" name="did" bind:this={didInput} />
+	<input type="hidden" name="token" bind:this={tokenInput} />
 	<input type="hidden" name="redirect_to" bind:this={redirectToInput} />
 </form>
 

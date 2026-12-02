@@ -98,9 +98,8 @@
 	}
 
 	async function relogin() {
-		const { createOAuthClient } = await import('$lib/client/oauthClient.js');
-		const client = await createOAuthClient(appUrl);
-		await client.signIn(handle, { state: window.location.pathname });
+		const { startSignIn } = await import('$lib/client/oauthClient.js');
+		await startSignIn(appUrl, handle, { state: window.location.pathname });
 	}
 </script>
 

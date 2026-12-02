@@ -14,7 +14,8 @@
 		"test:watch": "vitest",
 		"test:e2e": "playwright test",
 		"generate:landing-ogp": "node scripts/generate-landing-ogp.mjs",
-		"generate:title-images": "node scripts/generate-title-images.mjs"
+		"generate:title-images": "node scripts/generate-title-images.mjs",
+		"test:spaces": "vitest run tests/spaces"
 	},
 	"devDependencies": {
 		"@cloudflare/workers-types": "^4.20260628.1",
@@ -34,7 +35,9 @@
 	},
 	"dependencies": {
 		"@atproto/api": "^0.20.22",
+		"@atproto/crypto": "^0.5.7",
 		"@atproto/oauth-client-browser": "^0.4.3",
+		"@atproto/space": "^0.1.0",
 		"@fontsource/inter": "^5.2.8",
 		"@fontsource/noto-sans-jp": "^5.2.9",
 		"@resvg/resvg-wasm": "^2.6.2",

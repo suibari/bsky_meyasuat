@@ -2,8 +2,10 @@ import { redirect, error } from '@sveltejs/kit';
 import type { PageServerLoad, Actions } from './$types';
 import { upsertUser, createSession } from '$lib/server/db.js';
 import { makeCookieValue, cookieName } from '$lib/server/session.js';
-import { getHandleFromDid } from '$lib/server/atproto.js';
+import { getHandleFromDidDocument, ServiceAuthError, verifyServiceAuthJwt } from '$lib/server/serviceAuth.js';
+import { appServiceDid, CREATE_SESSION_LXM, SERVICE_AUTH_TTL_SECONDS } from '$lib/serviceAuth.js';
 import { isSafeRedirect } from '$lib/server/redirect.js';
+import { isHandleVerifiedForDid } from '$lib/server/atproto.js';
 
 export const load: PageServerLoad = ({ platform }) => {
 	const appUrl = platform?.env?.PUBLIC_APP_URL ?? '';
@@ -16,13 +18,30 @@ export const actions: Actions = {
 		if (!env) error(503, 'Service unavailable');
 
 		const fd = await request.formData();
-		const did = (fd.get('did') as string | null)?.trim() ?? '';
-		if (!did || !did.startsWith('did:')) error(400, 'Invalid DID');
+		const token = (fd.get('token') as string | null)?.trim() ?? '';
+		if (!token) error(400, 'Missing token');
 		const redirectTo = isSafeRedirect((fd.get('redirect_to') as string | null)?.trim());
 
-		// DID が実在するか PLC Directory で確認し、ハンドルを取得
-		const handle = await getHandleFromDid(did);
-		if (!handle) error(401, 'Could not verify DID');
+		// ブラウザがユーザーのPDSから取得したサービス認証JWTを検証し、本人のDIDを確定する。
+		// クライアントが送ってきたDIDをそのまま信用してはならない。
+		let did: string;
+		let handle: string | null;
+		try {
+			const verified = await verifyServiceAuthJwt(token, {
+				aud: appServiceDid(env.PUBLIC_APP_URL),
+				lxm: CREATE_SESSION_LXM,
+				maxTtlSeconds: SERVICE_AUTH_TTL_SECONDS
+			});
+			did = verified.did;
+			handle = getHandleFromDidDocument(verified.doc);
+		} catch (e) {
+			if (e instanceof ServiceAuthError) {
+				console.warn('[auth] service auth verification failed', { reason: e.message });
+				error(401, 'Could not verify identity');
+			}
+			throw e;
+		}
+		if (!handle || !(await isHandleVerifiedForDid(handle, did))) error(401, 'Could not verify handle');
 
 		// プロフィールを取得（表示名・アバター）
 		let displayName: string | null = null;
