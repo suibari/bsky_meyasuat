@@ -4,6 +4,7 @@ import { buildOAuthClientId } from '../src/lib/client/oauthClient.js';
 import { MEYASUAT_OAUTH_SCOPE } from '../src/lib/oauthScope.js';
 
 const requiredScopes = [
+	'rpc:com.suibari.meyasuat.createSession?aud=*',
 	'repo:com.suibari.meyasuat.question?action=create',
 	'repo:com.suibari.meyasuat.question?action=delete',
 	'repo:com.suibari.meyasuat.answer?action=create',
