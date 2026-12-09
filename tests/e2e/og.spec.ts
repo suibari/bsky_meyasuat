@@ -96,12 +96,49 @@ test.describe('OGP画像の事前生成とR2配信', () => {
 		expect(after.status()).toBe(404);
 	});
 
-	test('未回答メッセージのページは箱主以外には404', async ({ page, request }) => {
+	test('未回答メッセージのページは、未ログインならログインへ誘導し、箱主には表示する', async ({ page, request }) => {
 		const messageId = `e2e-message-${uniqueVersion()}`;
-		expect((await request.get(`/u/${USER_HANDLE}/m/${messageId}`)).status()).toBe(404);
+		const path = `/u/${USER_HANDLE}/m/${messageId}`;
+		const anonymous = await request.get(path, { maxRedirects: 0 });
+		expect(anonymous.status()).toBe(302);
+		expect(anonymous.headers()['location']).toBe(`/?redirect_to=${encodeURIComponent(path)}`);
 
 		await login(page);
-		expect((await page.request.get(`/u/${USER_HANDLE}/m/${messageId}`)).status()).toBe(200);
+		expect((await page.request.get(path)).status()).toBe(200);
+	});
+
+	test('実在しないメッセージも、未ログインでは未回答のものと同じ応答にして存在を明かさない', async ({ request }) => {
+		const hidden = `/u/${USER_HANDLE}/m/e2e-message-${uniqueVersion()}`;
+		const missing = `/u/${USER_HANDLE}/m/missing-${uniqueVersion()}`;
+		const [hiddenRes, missingRes] = await Promise.all([
+			request.get(hidden, { maxRedirects: 0 }),
+			request.get(missing, { maxRedirects: 0 })
+		]);
+		expect(hiddenRes.status()).toBe(302);
+		expect(missingRes.status()).toBe(302);
+		expect(hiddenRes.headers()['location']).toBe(`/?redirect_to=${encodeURIComponent(hidden)}`);
+		expect(missingRes.headers()['location']).toBe(`/?redirect_to=${encodeURIComponent(missing)}`);
+	});
+
+	test('通知のリンクを未ログインで開くとログインへ進み、ログイン後に元のメッセージへ戻る', async ({ page }) => {
+		const path = `/u/${USER_HANDLE}/m/e2e-message-${uniqueVersion()}`;
+		const res = await page.goto(path);
+		expect(res?.status()).toBe(200);
+		const landing = new URL(page.url());
+		expect(landing.pathname).toBe('/');
+		expect(landing.searchParams.get('redirect_to')).toBe(path);
+
+		// OAuth の完了でセッションが発行された状態にして、ログイン後に戻る先を確かめる
+		await login(page);
+		await page.goto(`${landing.pathname}${landing.search}`);
+		expect(new URL(page.url()).pathname).toBe(path);
+		await expect(page.getByText('E2Eテスト用の質問です')).toBeVisible();
+	});
+
+	test('ログイン済みで表示できないメッセージは、ログインへ送らず従来通り404', async ({ page }) => {
+		await login(page);
+		const res = await page.request.get(`/u/${USER_HANDLE}/m/missing-${uniqueVersion()}`, { maxRedirects: 0 });
+		expect(res.status()).toBe(404);
 	});
 
 	test('PUTは本人のログインと1200x630のPNGを要求する', async ({ page, request }) => {

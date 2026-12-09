@@ -60,6 +60,10 @@ createServer((req, res) => {
 			}]
 			: []);
 	}
+	// ATPROTO_SERVICE_URL もこのモックに向けている。テストユーザーの PDS には回答レコードが無いものとして返す
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.listRecords') {
+		return json(res, 200, { records: [] });
+	}
 	if (req.method === 'GET' && table === 'rate_limit_log') {
 		return json(res, 200, [], { 'Content-Range': '*/0' });
 	}
