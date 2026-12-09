@@ -46,7 +46,8 @@ export const handle: Handle = async ({ event, resolve }) => {
 		}
 	}
 
-	if (event.locals.user && event.url.pathname === '/') {
+	// redirect_to 付きのときは +page.server.ts が検証して戻り先へ送るので、ここでは触らない
+	if (event.locals.user && event.url.pathname === '/' && !event.url.searchParams.has('redirect_to')) {
 		return Response.redirect(new URL('/dashboard', event.url).toString(), 302);
 	}
 

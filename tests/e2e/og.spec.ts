@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { E2E_PORT, USER_HANDLE, sessionCookieValue } from './fixtures';
+import { E2E_PORT, OTHER_SESSION_ID, USER_HANDLE, sessionCookieValue } from './fixtures';
 
 function pngSize(body: Uint8Array): { width: number; height: number } {
 	const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
@@ -11,9 +11,9 @@ function sha256(bytes: Uint8Array): string {
 	return createHash('sha256').update(bytes).digest('hex');
 }
 
-async function login(page: Page) {
+async function login(page: Page, sessionId?: string) {
 	await page.context().addCookies([
-		{ name: 'meyasuat_session', value: sessionCookieValue(), url: `http://127.0.0.1:${E2E_PORT}` }
+		{ name: 'meyasuat_session', value: sessionCookieValue(sessionId), url: `http://127.0.0.1:${E2E_PORT}` }
 	]);
 }
 
@@ -96,12 +96,64 @@ test.describe('OGP画像の事前生成とR2配信', () => {
 		expect(after.status()).toBe(404);
 	});
 
-	test('未回答メッセージのページは箱主以外には404', async ({ page, request }) => {
+	test('未回答メッセージのページは、未ログインならログインへ誘導し、箱主には表示する', async ({ page, request }) => {
 		const messageId = `e2e-message-${uniqueVersion()}`;
-		expect((await request.get(`/u/${USER_HANDLE}/m/${messageId}`)).status()).toBe(404);
+		const path = `/u/${USER_HANDLE}/m/${messageId}`;
+		const anonymous = await request.get(path, { maxRedirects: 0 });
+		expect(anonymous.status()).toBe(302);
+		expect(anonymous.headers()['location']).toBe(`/?redirect_to=${encodeURIComponent(path)}`);
 
 		await login(page);
-		expect((await page.request.get(`/u/${USER_HANDLE}/m/${messageId}`)).status()).toBe(200);
+		expect((await page.request.get(path)).status()).toBe(200);
+	});
+
+	test('実在しないメッセージも、未ログインでは未回答のものと同じ応答にして存在を明かさない', async ({ request }) => {
+		const hidden = `/u/${USER_HANDLE}/m/e2e-message-${uniqueVersion()}`;
+		const missing = `/u/${USER_HANDLE}/m/missing-${uniqueVersion()}`;
+		const [hiddenRes, missingRes] = await Promise.all([
+			request.get(hidden, { maxRedirects: 0 }),
+			request.get(missing, { maxRedirects: 0 })
+		]);
+		expect(hiddenRes.status()).toBe(302);
+		expect(missingRes.status()).toBe(302);
+		expect(hiddenRes.headers()['location']).toBe(`/?redirect_to=${encodeURIComponent(hidden)}`);
+		expect(missingRes.headers()['location']).toBe(`/?redirect_to=${encodeURIComponent(missing)}`);
+	});
+
+	test('通知のリンクを未ログインで開くとログインへ進み、ログイン後に元のメッセージへ戻る', async ({ page }) => {
+		const path = `/u/${USER_HANDLE}/m/e2e-message-${uniqueVersion()}`;
+		const res = await page.goto(path);
+		expect(res?.status()).toBe(200);
+		const landing = new URL(page.url());
+		expect(landing.pathname).toBe('/');
+		expect(landing.searchParams.get('redirect_to')).toBe(path);
+
+		// OAuth の完了でセッションが発行された状態にして、ログイン後に戻る先を確かめる
+		await login(page);
+		await page.goto(`${landing.pathname}${landing.search}`);
+		expect(new URL(page.url()).pathname).toBe(path);
+		await expect(page.getByText('E2Eテスト用の質問です')).toBeVisible();
+	});
+
+	test('箱主本人がDBに行の無い質問を開くと、受信箱の設定を読めなくてもダッシュボードへ送る', async ({ page }) => {
+		// モックは箱主の公開 config の読み取りを常に失敗させるので、サーバー側の inbox は null に落ちている。
+		// 非公開の受信箱(space)の質問はDBに行が無いため、ここで 404 にしてはいけない(issue #4)
+		await login(page);
+		const path = `/u/${USER_HANDLE}/m/space-${uniqueVersion()}`;
+		const res = await page.request.get(path, { maxRedirects: 0 });
+		expect(res.status()).toBe(302);
+		expect(res.headers()['location']).toBe('/dashboard');
+
+		await page.goto(path);
+		expect(new URL(page.url()).pathname).toBe('/dashboard');
+	});
+
+	test('箱主以外のアカウントでログインしている場合は、ログインへもダッシュボードへも送らず404', async ({ page }) => {
+		await login(page, OTHER_SESSION_ID);
+		for (const id of [`e2e-message-${uniqueVersion()}`, `missing-${uniqueVersion()}`]) {
+			const res = await page.request.get(`/u/${USER_HANDLE}/m/${id}`, { maxRedirects: 0 });
+			expect(res.status()).toBe(404);
+		}
 	});
 
 	test('PUTは本人のログインと1200x630のPNGを要求する', async ({ page, request }) => {

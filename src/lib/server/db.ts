@@ -121,7 +121,13 @@ async function getConfigByDid(did: string, fallback: PdsConfigFields): Promise<P
 			backgroundImageCid: extractCid(record.value.backgroundImage) ?? fallback.backgroundImageCid,
 			inbox: record.value.inbox === 'space' ? 'space' : null
 		};
-	} catch {
+	} catch (e) {
+		// 読み取りの失敗(429・5xx・通信エラー等)は「config が無い」とは区別して残す。
+		// inbox などは DB に無いので既定値に落ち、非公開の受信箱が公開扱いになるため(issue #4)
+		console.warn('[config] failed to read config record; falling back to defaults', {
+			did,
+			error: e instanceof Error ? e.message : String(e)
+		});
 		return fallback;
 	}
 }

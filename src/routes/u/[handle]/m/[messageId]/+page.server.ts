@@ -5,9 +5,17 @@ import { resolveHandle } from '$lib/server/atproto.js';
 import { canViewMessage, createRecordCache, getAnsweredMessageFromPdsById, getAnsweredMessagesFromPds, isQuestionVisibleFromPds, resolveAnsweredContent, resolveQuestionContent } from '$lib/server/pdsSync.js';
 import { resolveMessageImageUrls } from '$lib/server/messageImages.js';
 
-export const load: PageServerLoad = async ({ params, platform, locals }) => {
+export const load: PageServerLoad = async ({ params, platform, locals, url }) => {
 	const env = platform?.env;
 	if (!env) error(503, 'Service unavailable');
+
+	// 表示できないメッセージは、未ログインならログインへ送り、ログイン後にこのURLへ戻す。
+	// 通知の DM は箱主のセッションが無いブラウザ(アプリ内ブラウザ等)で開かれることがあるため(issue #4)。
+	// 実在しない・未回答で見せられない・取り下げ済みのいずれも同じ応答にして、存在を明かさない。
+	function messageNotFound(): never {
+		if (!locals.user) redirect(302, `/?redirect_to=${encodeURIComponent(`${url.pathname}${url.search}`)}`);
+		error(404, 'Message not found');
+	}
 
 	const appUrl = env.PUBLIC_APP_URL || '';
 	const requestedHandle = params.handle.replace(/^@/, '');
@@ -24,12 +32,14 @@ export const load: PageServerLoad = async ({ params, platform, locals }) => {
 	}
 	if (!message) {
 		// 非公開の受信箱(space)の未回答の質問はサーバーから見えない。通知の DM から箱主が開いたときは、
-		// ブラウザで受信箱を読むダッシュボードへ送る(docs/atproto-spaces.md 3.4)
-		if (creator.inbox === 'space' && locals.user?.did === creator.did) redirect(302, '/dashboard');
-		error(404, 'Message not found');
+		// ブラウザで受信箱を読むダッシュボードへ送る(docs/atproto-spaces.md 3.4)。
+		// creator.inbox は箱主の公開 config を毎回読んだ結果で、読み取りに失敗すると null に落ちる。
+		// それで 404 にしないよう、箱主本人なら受信箱の設定によらず送る(issue #4)
+		if (locals.user?.did === creator.did) redirect(302, '/dashboard');
+		messageNotFound();
 	}
 	// 未回答のメッセージは箱主と記名送信者以外には存在自体を明かさない
-	if (!canViewMessage(message, locals.user?.did)) error(404, 'Message not found');
+	if (!canViewMessage(message, locals.user?.did)) messageNotFound();
 
 	if (message.creatorDid !== creator.did) {
 		const actualCreator = await getUserByDid(env, message.creatorDid);
@@ -45,12 +55,12 @@ export const load: PageServerLoad = async ({ params, platform, locals }) => {
 	let resolvedQuestion: { body: string; imageUrls: string[]; senderDid: string | null } | null = null;
 	if (message.answerRecordUri) {
 		resolvedContent = await resolveAnsweredContent(env, message, cache);
-		if (!resolvedContent) error(404, 'Message not found');
+		if (!resolvedContent) messageNotFound();
 	} else if (!(await isQuestionVisibleFromPds(message, cache))) {
-		error(404, 'Message not found');
+		messageNotFound();
 	} else {
 		resolvedQuestion = await resolveQuestionContent(message, cache);
-		if (!resolvedQuestion) error(404, 'Message not found');
+		if (!resolvedQuestion) messageNotFound();
 	}
 
 	if (requestedHandle !== creator.handle) {
