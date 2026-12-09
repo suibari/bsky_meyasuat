@@ -32,8 +32,10 @@ export const load: PageServerLoad = async ({ params, platform, locals, url }) =>
 	}
 	if (!message) {
 		// 非公開の受信箱(space)の未回答の質問はサーバーから見えない。通知の DM から箱主が開いたときは、
-		// ブラウザで受信箱を読むダッシュボードへ送る(docs/atproto-spaces.md 3.4)
-		if (creator.inbox === 'space' && locals.user?.did === creator.did) redirect(302, '/dashboard');
+		// ブラウザで受信箱を読むダッシュボードへ送る(docs/atproto-spaces.md 3.4)。
+		// creator.inbox は箱主の公開 config を毎回読んだ結果で、読み取りに失敗すると null に落ちる。
+		// それで 404 にしないよう、箱主本人なら受信箱の設定によらず送る(issue #4)
+		if (locals.user?.did === creator.did) redirect(302, '/dashboard');
 		messageNotFound();
 	}
 	// 未回答のメッセージは箱主と記名送信者以外には存在自体を明かさない
