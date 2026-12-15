@@ -4,6 +4,8 @@ import { createServer } from 'node:http';
 
 const PORT = Number(process.env.MOCK_POSTGREST_PORT ?? 54330);
 const SESSION_ID = 'e2e-session';
+const APP_URL = 'http://127.0.0.1:4174';
+const LISTED_MESSAGE_ID = '00000000-0000-4000-8000-0000000000a1';
 const OTHER_SESSION_ID = 'e2e-session-other';
 const USER = {
 	did: 'did:plc:e2emeyasuattestuser00000',
@@ -87,7 +89,22 @@ createServer((req, res) => {
 		});
 	}
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.listRecords') {
-		return json(res, 200, { records: [] });
+		// 箱主の公開 repo には回答レコードが1件ある。回答の url はアプリ自身のオリジンでないと一覧に載らない
+		const isOwnerAnswers = q.get('repo') === USER.did && q.get('collection') === 'com.suibari.meyasuat.answer';
+		return json(res, 200, {
+			records: isOwnerAnswers
+				? [{
+					uri: `at://${USER.did}/com.suibari.meyasuat.answer/listed`,
+					cid: 'bafye2eanswer',
+					value: {
+						question: 'E2Eテスト用の質問です',
+						answer: 'E2Eテスト用の回答です',
+						url: `${APP_URL}/u/${USER.handle}/m/${LISTED_MESSAGE_ID}`,
+						createdAt: '2026-01-02T00:00:00.000Z'
+					}
+				}]
+				: []
+		});
 	}
 	if (req.method === 'GET' && table === 'rate_limit_log') {
 		return json(res, 200, [], { 'Content-Range': '*/0' });

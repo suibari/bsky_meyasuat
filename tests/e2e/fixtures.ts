@@ -9,6 +9,8 @@ export const USER_DID = 'did:plc:e2emeyasuattestuser00000';
 export const USER_HANDLE = 'e2e-user.test';
 // 箱主とは別のアカウント(箱主以外としてログインしている場合の確認用)
 export const OTHER_SESSION_ID = 'e2e-session-other';
+// 箱主の公開 repo にある回答済みの質問(箱のページの一覧に載る)
+export const LISTED_MESSAGE_ID = '00000000-0000-4000-8000-0000000000a1';
 
 // src/lib/server/session.ts の makeCookieValue と同じ形式(sessionId.HMAC-SHA256のbase64url)
 export function sessionCookieValue(sessionId: string = SESSION_ID): string {

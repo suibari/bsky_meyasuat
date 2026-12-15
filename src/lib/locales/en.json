@@ -182,6 +182,7 @@
 	"message.read_more": "Read more",
 	"message.show_less": "Show less",
 	"box.answered_qa_title": "Answered questions",
+	"box.open_answer": "View answer page",
 	"box.view_more": "View more",
 	"landing.hero_sub": "An AT Protocol question box for collecting anonymous messages",
 	"landing.hero_highlight_long": "Send long messages",

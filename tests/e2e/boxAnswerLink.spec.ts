@@ -1,0 +1,57 @@
+import { expect, test, type Page } from '@playwright/test';
+import { E2E_PORT, LISTED_MESSAGE_ID, OTHER_SESSION_ID, SESSION_ID, USER_HANDLE, sessionCookieValue } from './fixtures';
+
+const origin = `http://127.0.0.1:${E2E_PORT}`;
+const boxPath = `/u/${USER_HANDLE}`;
+const answerPath = `${boxPath}/m/${LISTED_MESSAGE_ID}`;
+
+async function setup(page: Page, opts: { sessionId?: string; lang?: string }) {
+	const cookies = [{ name: 'lang', value: opts.lang ?? 'ja', url: origin }];
+	if (opts.sessionId) cookies.push({ name: 'meyasuat_session', value: sessionCookieValue(opts.sessionId), url: origin });
+	await page.context().addCookies(cookies);
+}
+
+test.describe('箱のページから回答ページへのリンク', () => {
+	// 一覧に載るのは公開済みの回答だけなので、リンクは誰にでも出す。シェアは箱主だけ
+	for (const { who, sessionId, canShare } of [
+		{ who: '箱主', sessionId: SESSION_ID, canShare: true },
+		{ who: '箱主以外のログインユーザー', sessionId: OTHER_SESSION_ID, canShare: false },
+		{ who: '未ログインの訪問者', sessionId: undefined, canShare: false }
+	]) {
+		test(`${who}: リンクから回答ページへ進める(シェアボタン: ${canShare ? 'あり' : 'なし'})`, async ({ page }) => {
+			await setup(page, { sessionId });
+			await page.goto(boxPath);
+			// リンクは一覧に載っている公開の回答1件の分だけ
+			await expect(page.locator('a[href*="/m/"]')).toHaveCount(1);
+			const link = page.getByRole('link', { name: '回答ページを見る', exact: true });
+			await expect(link).toHaveAttribute('href', answerPath);
+			await link.click();
+			await expect(page).toHaveURL(`${origin}${answerPath}`);
+			await expect(page.getByText('E2Eテスト用の回答です')).toBeVisible();
+			await expect(page.getByRole('button', { name: 'シェアする', exact: true })).toHaveCount(canShare ? 1 : 0);
+		});
+	}
+
+	test('英語表示ではリンクの文言も英語になる', async ({ page }) => {
+		await setup(page, { lang: 'en' });
+		await page.goto(boxPath);
+		await expect(page.getByRole('link', { name: 'View answer page', exact: true })).toHaveAttribute('href', answerPath);
+	});
+
+	test('カードの本文を押しても回答ページへ進み、アバターはプロフィールへのリンクのまま', async ({ page }) => {
+		await setup(page, {});
+		await page.goto(boxPath);
+		const body = page.getByText('E2Eテスト用の質問です');
+		await expect(body).toBeVisible();
+
+		const avatar = page.locator(`a[href="https://bsky.app/profile/${USER_HANDLE}"]`).last();
+		// リンクが入れ子になっておらず、カード全体に広げた当たり判定にも隠れていない
+		expect(await page.locator('a a').count()).toBe(0);
+		await avatar.click({ trial: true });
+
+		// 当たり判定はリンクの疑似要素なので、要素ではなく座標で押す
+		const box = (await body.boundingBox())!;
+		await page.mouse.click(box.x + 5, box.y + box.height / 2);
+		await expect(page).toHaveURL(`${origin}${answerPath}`);
+	});
+});
