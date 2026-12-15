@@ -208,6 +208,70 @@ test.describe('シェアモーダル', () => {
 	});
 });
 
+// 各サービスの投稿画面。期待値は share.ts から取らず、ここに直接書く
+const SHARE_TARGETS = [
+	{ name: 'Nagi', compose: 'https://nagi.suibari.com/compose' },
+	{ name: 'Bluesky', compose: 'https://bsky.app/intent/compose' },
+	{ name: 'X', compose: 'https://x.com/intent/post' },
+	{ name: 'Misskey', compose: 'https://misskey-hub.net/share/' }
+];
+
+async function openShare(page: Page, button: string) {
+	// SSR直後はハイドレーション前でクリックが効かないことがあるので、ダイアログが開くまで押し直す
+	await expect(async () => {
+		await page.getByRole('button', { name: button, exact: true }).click();
+		await expect(page.getByRole('dialog')).toBeVisible({ timeout: 1000 });
+	}).toPass();
+}
+
+async function expectShareLinks(page: Page, label: (name: string) => string, text: string, url: string) {
+	const links = page.getByRole('dialog').getByRole('group').getByRole('link');
+	const names = (await links.allTextContents()).map((s) => s.replaceAll('\u200b', '').trim());
+	expect(names).toEqual(SHARE_TARGETS.map((t) => label(t.name)));
+	for (const [i, target] of SHARE_TARGETS.entries()) {
+		const href = new URL((await links.nth(i).getAttribute('href'))!);
+		expect(href.origin + href.pathname).toBe(target.compose);
+		if (target.name === 'Nagi') {
+			expect(href.searchParams.get('text') ?? '').toBe(text);
+			expect(href.searchParams.get('url')).toBe(url);
+		} else {
+			expect(href.searchParams.get('text')).toBe(text ? `${text}\n${url}` : url);
+		}
+	}
+}
+
+test.describe('シェア先(Nagi・Bluesky・X・Misskey)', () => {
+	for (const { lang, button, label } of [
+		{ lang: 'ja', button: 'シェア', label: (n: string) => `${n}にシェア` },
+		{ lang: 'en', button: 'Share', label: (n: string) => `Share on ${n}` }
+	]) {
+		test(`箱: コメントとリンクが4つのシェア先に入る(${lang})`, async ({ page }) => {
+			await login(page);
+			await page.context().addCookies([{ name: 'lang', value: lang, url: `http://127.0.0.1:${E2E_PORT}` }]);
+			await page.goto('/dashboard');
+			await openShare(page, button);
+			const url = `http://127.0.0.1:${E2E_PORT}/u/${USER_HANDLE}`;
+			await expectShareLinks(page, label, '', url);
+
+			const comment = '質問 & 感想 100% #めやすあっと\n2行目';
+			await page.getByRole('dialog').getByRole('textbox').fill(comment);
+			await expectShareLinks(page, label, comment, url);
+		});
+	}
+
+	test('回答ページ: 回答のURLを渡し、箱ではなく回答のOGP画像を保存する', async ({ page }) => {
+		await login(page);
+		const path = `/u/${USER_HANDLE}/m/e2e-message-answered-${uniqueVersion()}`;
+		const put = page.waitForResponse((res) => res.request().method() === 'PUT' && new URL(res.url()).pathname.startsWith('/api/og/'));
+		await page.goto(path);
+		await openShare(page, 'シェアする');
+		await expectShareLinks(page, (n) => `${n}にシェア`, '', `http://127.0.0.1:${E2E_PORT}${path}`);
+		const res = await put;
+		expect(new URL(res.url()).pathname).toBe(`/api/og${path}`);
+		expect(res.status()).toBe(204);
+	});
+});
+
 test.describe('Blueskyリンクカードのサムネ上限(1MB)対策', () => {
 	test('上限内のOGP画像はPNGのまま、上限超過ならJPEGで1MB以内に収める', async ({ page }) => {
 		await page.goto('/');
