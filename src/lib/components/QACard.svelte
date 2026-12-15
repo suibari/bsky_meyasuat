@@ -169,13 +169,13 @@
 	{/if}
 
 	{#if createdAt}
-		<p class="mt-4 text-xs text-slate-600">
+		<p class="mt-4 text-xs text-slate-400">
 			{$t('message.sent_at', { values: { date: formatDate(createdAt) } })}
 		</p>
 	{/if}
 
 	{#if questionActions}
-		<div class="mt-3 flex flex-wrap items-center justify-end gap-2">
+		<div class="mt-3 flex flex-wrap items-center justify-end gap-2 empty:hidden">
 			{@render questionActions()}
 		</div>
 	{/if}
@@ -205,7 +205,7 @@
 			</button>
 		{/if}
 		{#if answeredAt}
-			<p class="mt-4 text-xs text-slate-600">
+			<p class="mt-4 text-xs text-slate-400">
 				{$t('message.answered_at', { values: { date: formatDate(answeredAt) } })}
 			</p>
 		{/if}

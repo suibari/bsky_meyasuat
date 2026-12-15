@@ -60,6 +60,21 @@ createServer((req, res) => {
 	// IDを毎回変えればR2に保存済みのOGP画像が無い状態から試せる。
 	// e2e-message-answered で始まるIDは回答済み(回答レコードは下の getRecord が返す)。
 	if (req.method === 'GET' && table === 'messages') {
+		// 未読・既読タブの一覧。未回答の匿名質問を1件ずつ返す
+		if (q.get('creator_did') === `eq.${USER.did}` && q.get('answer_record_uri') === 'is.null') {
+			const isRead = q.get('is_read') === 'eq.true';
+			return json(res, 200, [{
+				id: `e2e-message-inbox-${isRead ? 'read' : 'unread'}`,
+				creator_did: USER.did,
+				body: 'E2Eテスト用の未回答の質問です',
+				image_keys: [],
+				is_read: isRead,
+				created_at: '2026-01-01T00:00:00.000Z',
+				question_record_uri: null,
+				answer_record_uri: null,
+				answered_at: null
+			}]);
+		}
 		const id = q.get('id')?.replace(/^eq\./, '');
 		return json(res, 200, id?.startsWith('e2e-message')
 			? [{

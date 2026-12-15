@@ -545,25 +545,25 @@
 	<div class="flex gap-1 mb-5 border-b border-slate-800">
 		<a
 			href="?tab=unread"
-			class="px-4 py-2 text-sm font-medium transition-colors rounded-t-lg {data.tab === 'unread' ? 'text-primary-400 border-b-2 border-primary-400' : 'text-slate-500 hover:text-slate-300'}"
+			class="px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors rounded-t-lg {data.tab === 'unread' ? 'text-primary-400 border-b-2 border-primary-400' : 'text-slate-500 hover:text-slate-300'}"
 		>
 			{$t('dashboard.tab_unread')}
 		</a>
 		<a
 			href="?tab=read"
-			class="px-4 py-2 text-sm font-medium transition-colors rounded-t-lg {data.tab === 'read' ? 'text-primary-400 border-b-2 border-primary-400' : 'text-slate-500 hover:text-slate-300'}"
+			class="px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors rounded-t-lg {data.tab === 'read' ? 'text-primary-400 border-b-2 border-primary-400' : 'text-slate-500 hover:text-slate-300'}"
 		>
 			{$t('dashboard.tab_read')}
 		</a>
 		<a
 			href="?tab=answered"
-			class="px-4 py-2 text-sm font-medium transition-colors rounded-t-lg {data.tab === 'answered' ? 'text-primary-400 border-b-2 border-primary-400' : 'text-slate-500 hover:text-slate-300'}"
+			class="px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors rounded-t-lg {data.tab === 'answered' ? 'text-primary-400 border-b-2 border-primary-400' : 'text-slate-500 hover:text-slate-300'}"
 		>
 			{$t('dashboard.tab_answered')}
 		</a>
 		<a
 			href="?tab=sent"
-			class="px-4 py-2 text-sm font-medium transition-colors rounded-t-lg {data.tab === 'sent' ? 'text-primary-400 border-b-2 border-primary-400' : 'text-slate-500 hover:text-slate-300'}"
+			class="px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors rounded-t-lg {data.tab === 'sent' ? 'text-primary-400 border-b-2 border-primary-400' : 'text-slate-500 hover:text-slate-300'}"
 		>
 			{$t('dashboard.tab_sent')}
 		</a>
@@ -654,14 +654,14 @@
 									</button>
 									<button
 										onclick={() => confirmDelete(msg.id, 'message')}
-										class="text-xs bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg transition-colors"
+										class="text-xs text-slate-400 hover:text-red-400 px-3 py-1.5 rounded-lg transition-colors"
 									>
 										{$t('dashboard.hide_question')}
 									</button>
 								{:else if data.tab === 'sent'}
 									<button
 										onclick={() => confirmDelete(msg.id, 'question')}
-										class="text-xs bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg transition-colors"
+										class="text-xs text-slate-400 hover:text-red-400 px-3 py-1.5 rounded-lg transition-colors"
 									>
 										{$t('dashboard.delete_question')}
 									</button>
@@ -703,9 +703,15 @@
 							{/snippet}
 							{#snippet answerActions()}
 								{#if data.tab === 'answered'}
+									<a
+										href="/u/{data.user?.handle}/m/{msg.id}"
+										class="text-xs bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-1.5 rounded-lg transition-colors"
+									>
+										{$t('box.open_answer')}
+									</a>
 									<button
 										onclick={() => confirmDelete(msg.id, 'answer')}
-										class="text-xs bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg transition-colors"
+										class="text-xs text-slate-400 hover:text-red-400 px-3 py-1.5 rounded-lg transition-colors"
 									>
 										{$t('dashboard.delete_answer')}
 									</button>
@@ -719,7 +725,7 @@
 				{#if dbMessages.length === 20}
 					<div class="mt-6 text-center">
 						<a href="?tab={data.tab}&page={data.page + 1}" class="text-sm text-primary-400 hover:underline">
-							次のページ →
+							{$t('dashboard.next_page')}
 						</a>
 					</div>
 				{/if}

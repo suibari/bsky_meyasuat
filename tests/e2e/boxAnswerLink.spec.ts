@@ -55,3 +55,37 @@ test.describe('箱のページから回答ページへのリンク', () => {
 		await expect(page).toHaveURL(`${origin}${answerPath}`);
 	});
 });
+
+test.describe('ダッシュボードの回答済みタブから回答ページへのリンク', () => {
+	for (const { lang, link, share } of [
+		{ lang: 'ja', link: '回答ページを見る', share: 'シェアする' },
+		{ lang: 'en', link: 'View answer page', share: 'Share' }
+	]) {
+		test(`回答ページへ進み、そこでシェアできる(${lang})`, async ({ page }) => {
+			await setup(page, { sessionId: SESSION_ID, lang });
+			await page.goto('/dashboard?tab=answered');
+			const open = page.getByRole('link', { name: link, exact: true });
+			await expect(open).toHaveAttribute('href', answerPath);
+			await open.click();
+			await expect(page).toHaveURL(`${origin}${answerPath}`);
+
+			// SSR直後はハイドレーション前でクリックが効かないことがあるので、ダイアログが開くまで押し直す
+			await expect(async () => {
+				await page.getByRole('button', { name: share, exact: true }).click();
+				await expect(page.getByRole('dialog')).toBeVisible({ timeout: 1000 });
+			}).toPass();
+			const bluesky = page.getByRole('dialog').getByRole('group').getByRole('link').nth(1);
+			const href = new URL((await bluesky.getAttribute('href'))!);
+			expect(href.searchParams.get('text')).toBe(`${origin}${answerPath}`);
+		});
+	}
+
+	test('未回答のタブには回答ページへのリンクを出さない', async ({ page }) => {
+		await setup(page, { sessionId: SESSION_ID });
+		for (const tab of ['unread', 'read']) {
+			await page.goto(`/dashboard?tab=${tab}`);
+			await expect(page.getByText('E2Eテスト用の未回答の質問です')).toBeVisible();
+			await expect(page.locator('a[href*="/m/"]')).toHaveCount(0);
+		}
+	});
+});
