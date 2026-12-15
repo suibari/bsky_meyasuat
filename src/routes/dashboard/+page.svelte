@@ -705,13 +705,19 @@
 								{#if data.tab === 'answered'}
 									<a
 										href="/u/{data.user?.handle}/m/{msg.id}"
-										class="text-xs bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-1.5 rounded-lg transition-colors"
+										class="text-xs bg-slate-800 hover:bg-slate-700 ring-1 ring-inset ring-slate-700 text-white px-3 py-1.5 rounded-lg transition-colors"
 									>
 										{$t('box.open_answer')}
 									</a>
 									<button
+										onclick={() => (sharingMessageId = msg.id)}
+										class="text-xs bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-1.5 rounded-lg transition-colors"
+									>
+										{$t('message.share_button')}
+									</button>
+									<button
 										onclick={() => confirmDelete(msg.id, 'answer')}
-										class="text-xs text-slate-400 hover:text-red-400 px-3 py-1.5 rounded-lg transition-colors"
+										class="text-xs text-slate-400 hover:text-red-400 px-2 py-1.5 rounded-lg transition-colors"
 									>
 										{$t('dashboard.delete_answer')}
 									</button>

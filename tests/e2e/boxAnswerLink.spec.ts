@@ -80,6 +80,38 @@ test.describe('ダッシュボードの回答済みタブから回答ページ�
 		});
 	}
 
+	for (const { lang, share, close } of [
+		{ lang: 'ja', share: 'シェアする', close: '閉じる' },
+		{ lang: 'en', share: 'Share', close: 'Close' }
+	]) {
+		test(`カードのボタンから、ページを移動せずにその回答をシェアできる(${lang})`, async ({ page }) => {
+			await setup(page, { sessionId: SESSION_ID, lang });
+			const put = page.waitForResponse((res) => res.request().method() === 'PUT' && new URL(res.url()).pathname.startsWith('/api/og/'));
+			await page.goto('/dashboard?tab=answered');
+			const actions = page.locator('div', { has: page.locator(`> a[href="${answerPath}"]`) }).last();
+			const dialog = page.getByRole('dialog');
+			await expect(async () => {
+				await actions.getByRole('button', { name: share, exact: true }).click();
+				await expect(dialog).toBeVisible({ timeout: 1000 });
+			}).toPass();
+
+			// 箱ではなく、その回答のURLが4つのシェア先すべてに入る
+			const links = dialog.getByRole('group').getByRole('link');
+			const hrefs = (await links.evaluateAll((els) => els.map((el) => (el as HTMLAnchorElement).href))).map((h) => new URL(h));
+			expect(hrefs.map((h) => h.hostname)).toEqual(['nagi.suibari.com', 'bsky.app', 'x.com', 'misskey-hub.net']);
+			expect(hrefs.map((h) => h.searchParams.get('url') ?? h.searchParams.get('text'))).toEqual(Array(4).fill(`${origin}${answerPath}`));
+
+			// OGP画像も箱ではなく回答のものを保存する
+			const res = await put;
+			expect(new URL(res.url()).pathname).toBe(`/api/og${answerPath}`);
+			expect(res.status()).toBe(204);
+
+			await dialog.getByRole('button', { name: close, exact: true }).click();
+			await expect(dialog).toHaveCount(0);
+			await expect(page).toHaveURL(`${origin}/dashboard?tab=answered`);
+		});
+	}
+
 	test('未回答のタブには回答ページへのリンクを出さない', async ({ page }) => {
 		await setup(page, { sessionId: SESSION_ID });
 		for (const tab of ['unread', 'read']) {
