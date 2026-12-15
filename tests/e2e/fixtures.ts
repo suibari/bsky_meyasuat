@@ -7,9 +7,11 @@ export const SESSION_SECRET = 'e2e-session-secret';
 export const SESSION_ID = 'e2e-session';
 export const USER_DID = 'did:plc:e2emeyasuattestuser00000';
 export const USER_HANDLE = 'e2e-user.test';
+// 箱主とは別のアカウント(箱主以外としてログインしている場合の確認用)
+export const OTHER_SESSION_ID = 'e2e-session-other';
 
 // src/lib/server/session.ts の makeCookieValue と同じ形式(sessionId.HMAC-SHA256のbase64url)
-export function sessionCookieValue(): string {
-	const sig = createHmac('sha256', SESSION_SECRET).update(SESSION_ID).digest('base64url');
-	return `${SESSION_ID}.${sig}`;
+export function sessionCookieValue(sessionId: string = SESSION_ID): string {
+	const sig = createHmac('sha256', SESSION_SECRET).update(sessionId).digest('base64url');
+	return `${sessionId}.${sig}`;
 }

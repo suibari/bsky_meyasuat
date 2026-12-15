@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 
 const PORT = Number(process.env.MOCK_POSTGREST_PORT ?? 54330);
 const SESSION_ID = 'e2e-session';
+const OTHER_SESSION_ID = 'e2e-session-other';
 const USER = {
 	did: 'did:plc:e2emeyasuattestuser00000',
 	handle: 'e2e-user.test',
@@ -15,6 +16,14 @@ const USER = {
 	box_name: null,
 	created_at: '2026-01-01T00:00:00.000Z',
 	updated_at: '2026-01-01T00:00:00.000Z'
+};
+
+// 箱主とは別のアカウント
+const OTHER = {
+	...USER,
+	did: 'did:plc:e2emeyasuatotheruser0000',
+	handle: 'e2e-other.test',
+	display_name: 'E2E別アカウント'
 };
 
 function json(res, status, body, headers = {}) {
@@ -29,10 +38,12 @@ createServer((req, res) => {
 
 	if (req.method === 'GET' && table === 'sessions') {
 		const now = Date.now();
-		return json(res, 200, q.get('session_id') === `eq.${SESSION_ID}`
+		const sessionId = q.get('session_id')?.replace(/^eq\./, '');
+		const userDid = sessionId === SESSION_ID ? USER.did : sessionId === OTHER_SESSION_ID ? OTHER.did : null;
+		return json(res, 200, userDid
 			? [{
-				session_id: SESSION_ID,
-				user_did: USER.did,
+				session_id: sessionId,
+				user_did: userDid,
 				// 1時間以内に作られたことにして、ハンドル同期(外部通信)を走らせない
 				created_at: new Date(now).toISOString(),
 				expires_at: new Date(now + 24 * 60 * 60 * 1000).toISOString()
@@ -40,8 +51,8 @@ createServer((req, res) => {
 			: []);
 	}
 	if (req.method === 'GET' && table === 'users') {
-		const hit = q.get('did') === `eq.${USER.did}` || q.get('handle') === `eq.${USER.handle}`;
-		return json(res, 200, hit ? [USER] : []);
+		const hit = [USER, OTHER].find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
+		return json(res, 200, hit ? [hit] : []);
 	}
 	// e2e-message で始まるIDのメッセージは、テストユーザー宛ての匿名(R2画像なし)メッセージとして返す。
 	// IDを毎回変えればR2に保存済みのOGP画像が無い状態から試せる。
@@ -59,6 +70,15 @@ createServer((req, res) => {
 				answer_record_uri: null
 			}]
 			: []);
+	}
+	// ATPROTO_SERVICE_URL もこのモックに向けている。テストユーザーの PDS には回答レコードが無いものとして返す
+	// 箱主の公開 config の読み取りは常に失敗させる(PDS・AppView の一時的な障害を模す)。
+	// サーバーは inbox 等を既定値に落とすが、箱主本人はダッシュボードへ送られなければならない(issue #4)
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('collection') === 'com.suibari.meyasuat.config') {
+		return json(res, 502, { error: 'UpstreamFailure', message: 'e2e: simulated config read failure' });
+	}
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.listRecords') {
+		return json(res, 200, { records: [] });
 	}
 	if (req.method === 'GET' && table === 'rate_limit_log') {
 		return json(res, 200, [], { 'Content-Range': '*/0' });
