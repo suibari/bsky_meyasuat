@@ -56,6 +56,7 @@ createServer((req, res) => {
 	}
 	// e2e-message で始まるIDのメッセージは、テストユーザー宛ての匿名(R2画像なし)メッセージとして返す。
 	// IDを毎回変えればR2に保存済みのOGP画像が無い状態から試せる。
+	// e2e-message-answered で始まるIDは回答済み(回答レコードは下の getRecord が返す)。
 	if (req.method === 'GET' && table === 'messages') {
 		const id = q.get('id')?.replace(/^eq\./, '');
 		return json(res, 200, id?.startsWith('e2e-message')
@@ -67,7 +68,8 @@ createServer((req, res) => {
 				is_read: false,
 				created_at: '2026-01-01T00:00:00.000Z',
 				question_record_uri: null,
-				answer_record_uri: null
+				answer_record_uri: id.startsWith('e2e-message-answered') ? `at://${USER.did}/com.suibari.meyasuat.answer/${id}` : null,
+				answered_at: id.startsWith('e2e-message-answered') ? '2026-01-02T00:00:00.000Z' : null
 			}]
 			: []);
 	}
@@ -76,6 +78,13 @@ createServer((req, res) => {
 	// サーバーは inbox 等を既定値に落とすが、箱主本人はダッシュボードへ送られなければならない(issue #4)
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('collection') === 'com.suibari.meyasuat.config') {
 		return json(res, 502, { error: 'UpstreamFailure', message: 'e2e: simulated config read failure' });
+	}
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('collection') === 'com.suibari.meyasuat.answer') {
+		return json(res, 200, {
+			uri: `at://${q.get('repo')}/${q.get('collection')}/${q.get('rkey')}`,
+			cid: 'bafye2eanswer',
+			value: { question: 'E2Eテスト用の質問です', answer: 'E2Eテスト用の回答です', createdAt: '2026-01-02T00:00:00.000Z' }
+		});
 	}
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.listRecords') {
 		return json(res, 200, { records: [] });

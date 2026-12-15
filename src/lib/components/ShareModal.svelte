@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { t } from 'svelte-i18n';
-	import { xShareUrl } from '$lib/utils/share.js';
+	import { nagiShareUrl, otherShareUrls } from '$lib/utils/share.js';
 	import Spinner from '$lib/components/Spinner.svelte';
 
 	let {
@@ -136,8 +136,7 @@
 				rows="3"
 				class="w-full resize-none rounded-xl border border-slate-700 bg-slate-800 text-slate-100 placeholder-slate-500 text-sm p-3 focus:outline-none focus:ring-2 focus:ring-cyan-600"
 			></textarea>
-			<div class="flex items-center justify-between text-xs mt-1">
-				<span class="text-slate-500">{$t('dashboard.share_post_bluesky_only')}</span>
+			<div class="flex justify-end text-xs mt-1">
 				<span class:text-red-500={postText.length > BLUESKY_MAX_CHARS} class:text-slate-500={postText.length <= BLUESKY_MAX_CHARS}>
 					{postText.length} / {BLUESKY_MAX_CHARS}
 				</span>
@@ -164,40 +163,53 @@
 			</div>
 		{/if}
 
-		<div class="flex flex-col gap-3 mb-2">
-			<button
-				onclick={handlePost}
-				disabled={posting || postText.length > BLUESKY_MAX_CHARS}
-				class="flex items-center justify-center gap-2 w-full bg-cyan-600 hover:bg-cyan-700 disabled:opacity-60 text-white font-medium py-2.5 rounded-xl transition-colors text-sm"
-			>
-				{#if posting}
-					<Spinner />
-					{$t('dashboard.answer_sending')}
-				{:else}
-					{$t('dashboard.share_on_bluesky')}
-				{/if}
-			</button>
+		<div role="group" aria-label={$t('dashboard.share_targets')} class="grid grid-cols-3 gap-2">
 			<a
-				href={xShareUrl(shareUrl)}
+				href={nagiShareUrl(postText, shareUrl)}
 				target="_blank"
 				rel="noopener noreferrer"
-				class="flex items-center justify-center gap-2 w-full bg-black hover:bg-neutral-900 border border-neutral-700 text-white font-medium py-2.5 rounded-xl transition-colors text-sm"
+				class="col-span-3 flex items-center justify-center gap-2.5 min-h-14 bg-cyan-600 hover:bg-cyan-700 text-white font-bold rounded-xl transition-colors text-lg"
 			>
-				{$t('dashboard.share_on_x')}
+				<!-- Nagi のアイコン。形だけを使い、ボタンの文字と同じ色で塗る -->
+				<span class="nagi-icon" aria-hidden="true"></span>
+				{$t('dashboard.share_on_nagi')}
 			</a>
-			<button
-				onclick={copyShareLink}
-				class="flex items-center justify-center gap-2 w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-medium py-2.5 rounded-xl transition-colors text-sm"
-			>
-				<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4">
+			{#each otherShareUrls(postText, shareUrl) as target (target.id)}
+				<a
+					href={target.href}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="flex items-center justify-center min-h-11 px-1.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-medium rounded-xl transition-colors text-xs leading-snug text-center break-keep"
+				>
+					{$t(`dashboard.share_on_${target.id}`)}
+				</a>
+			{/each}
+		</div>
+
+		<div class="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-slate-300">
+			<button onclick={copyShareLink} class="flex items-center gap-1.5 py-2 hover:text-white transition-colors">
+				<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4" aria-hidden="true">
 					<path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07l-1.5 1.5" />
 					<path d="M14 11a5 5 0 0 0-7.07 0l-2.83 2.83a5 5 0 0 0 7.07 7.07l1.5-1.5" />
 				</svg>
 				{linkCopied ? $t('dashboard.link_copied') : $t('dashboard.copy_link')}
 			</button>
+			<!-- 投稿画面を開かず、OGP画像つきのリンクカードをその場で投稿する -->
+			<button
+				onclick={handlePost}
+				disabled={posting || postText.length > BLUESKY_MAX_CHARS}
+				class="flex items-center gap-1.5 py-2 hover:text-white disabled:opacity-60 transition-colors"
+			>
+				{#if posting}
+					<Spinner />
+					{$t('dashboard.answer_sending')}
+				{:else}
+					{$t('dashboard.share_post_direct')}
+				{/if}
+			</button>
 		</div>
 
-		<div class="mt-4 text-center">
+		<div class="mt-2 text-center">
 			<button
 				onclick={onClose}
 				class="text-sm text-slate-400 hover:text-slate-200 px-4 py-2 transition-colors"
@@ -207,3 +219,14 @@
 		</div>
 	</div>
 </dialog>
+
+<style>
+	.nagi-icon {
+		flex: none;
+		width: 28px;
+		height: 28px;
+		background-color: currentColor;
+		-webkit-mask: url('/nagi-icon.png') center / contain no-repeat;
+		mask: url('/nagi-icon.png') center / contain no-repeat;
+	}
+</style>

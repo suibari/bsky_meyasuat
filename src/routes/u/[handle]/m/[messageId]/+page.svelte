@@ -261,6 +261,7 @@
 {#if showShareModal}
 	<ShareModal
 		ogImageUrl={ogUrl}
+		messageId={data.message.id}
 		shareUrl={pageUrl}
 		did={data.creator.did}
 		handle={data.creator.handle}
