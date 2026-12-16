@@ -1,94 +1,68 @@
 // OGP画像の生成ロジック(サーバー・ブラウザ共通)。WASMの初期化だけは実行環境ごとに異なるため、
 // サーバーは $lib/server/og.ts、ブラウザは $lib/client/og.ts の ensureInit を先に呼ぶこと。
-import satori, { init as initSatori } from 'satori/standalone';
-import { Resvg, initWasm as initResvg } from '@resvg/resvg-wasm';
+import { Renderer, initSync, type Node } from '@takumi-rs/wasm/no-bundler';
 import { getOgTheme, type OgTheme } from '../theme.js';
 
-export { initSatori, initResvg };
+export { initSync as initTakumi };
+
+export const OG_WIDTH = 1200;
+export const OG_HEIGHT = 630;
+
+const NOTO = 'Noto Sans JP';
+const KILL = 'KillGothic';
 
 // 失敗応答の本文をフォントやアイコンとしてキャッシュし、以後の描画を壊し続けないようにする
-async function fetchAsset(url: string): Promise<ArrayBuffer> {
+async function fetchAsset(url: string): Promise<Uint8Array> {
 	const res = await fetch(url);
 	if (!res.ok) throw new Error(`Failed to fetch OGP asset: ${res.status} ${url}`);
-	return res.arrayBuffer();
+	return new Uint8Array(await res.arrayBuffer());
 }
 
-let fontCache: { noto: ArrayBuffer; kill: ArrayBuffer } | null = null;
+let rendererCache: Renderer | null = null;
 
-export async function loadFonts(appUrl: string): Promise<{ noto: ArrayBuffer; kill: ArrayBuffer }> {
-	if (fontCache) return fontCache;
+// フォントの取得・解析は重いので、登録済みの Renderer を使い回す。
+// 画像と字形は描画ごとに変わり、Workersのメモリ(128MB)を圧迫するだけなので残さない。
+export async function loadRenderer(appUrl: string): Promise<Renderer> {
+	if (rendererCache) return rendererCache;
 	const [noto, kill] = await Promise.all([
 		fetchAsset(`${appUrl}/fonts/NotoSansJP-Regular.ttf`),
 		fetchAsset(`${appUrl}/fonts/GN-KillGothic-U-KanaNA.ttf`)
 	]);
-	fontCache = { noto, kill };
-	return fontCache;
+	const renderer = new Renderer({ cache: { maxBytes: 0 } });
+	await renderer.registerFont({ name: NOTO, data: noto, weight: 400, style: 'normal' });
+	await renderer.registerFont({ name: KILL, data: kill, weight: 400, style: 'normal' });
+	rendererCache = renderer;
+	return renderer;
 }
 
-let iconMaskCache: string | null = null;
-const tintedIconCache = new Map<string, string>();
+let iconCache: Uint8Array | null = null;
+
+// 表示は最大72pxなので、その2倍の144pxに縮めた専用の画像を使う(元の700pxのデコードと縮小はCPUが重い)。
+// 色はテーマごとに違うので、形だけをマスクとして使い、描画時に塗る。
+async function loadIcon(appUrl: string): Promise<Uint8Array> {
+	iconCache ??= await fetchAsset(`${appUrl}/icon_meyasuat_og.png`);
+	return iconCache;
+}
 
 function truncateText(text: string, maxLength: number, ellipsis = '...'): string {
 	return text.length > maxLength ? `${text.slice(0, maxLength)}${ellipsis}` : text;
 }
 
-// バイト列をbase64へ。1バイトずつの文字列連結(O(n²)的なCPU・巨大中間文字列によるメモリ圧迫)を
-// 避けるため、~8KBチャンクごとに String.fromCharCode(...chunk) で部分文字列を作って連結する。
-// 背景画像(最大~1MB)など大きな入力でCloudflareのCPU/メモリ上限を超えないための対策。
-const BASE64_CHUNK_SIZE = 0x8000; // 32KB
-export function bytesToBase64(bytes: Uint8Array): string {
-	let binary = '';
-	for (let i = 0; i < bytes.byteLength; i += BASE64_CHUNK_SIZE) {
-		const chunk = bytes.subarray(i, i + BASE64_CHUNK_SIZE);
-		binary += String.fromCharCode.apply(null, chunk as unknown as number[]);
-	}
-	return btoa(binary);
-}
-
-function svgToDataUri(svg: string): string {
-	const bytes = new Uint8Array(svg.length);
-	for (let i = 0; i < svg.length; i++) bytes[i] = svg.charCodeAt(i) & 0xff;
-	return `data:image/svg+xml;base64,${bytesToBase64(bytes)}`;
-}
-
-export async function loadIcon(appUrl: string, color = '#0ea5e9'): Promise<string> {
-	const cached = tintedIconCache.get(color);
-	if (cached) return cached;
-	if (!iconMaskCache) {
-		// 表示は最大72pxなので、その2倍の144pxに縮めた専用の画像を使う(元の700pxのデコードと縮小はCPUが重い)
-		const bytes = new Uint8Array(await fetchAsset(`${appUrl}/icon_meyasuat_og.png`));
-		iconMaskCache = `data:image/png;base64,${bytesToBase64(bytes)}`;
-	}
-	const icon = svgToDataUri(`
-<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">
-  <defs>
-    <mask id="icon-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="144" height="144" mask-type="alpha">
-      <image href="${iconMaskCache}" width="144" height="144" />
-    </mask>
-  </defs>
-  <rect width="144" height="144" fill="${color}" mask="url(#icon-mask)" />
-</svg>`);
-	tintedIconCache.set(color, icon);
-	return icon;
-}
-
-export async function fetchImageAsDataUri(url: string, timeoutMs = 1200): Promise<string | null> {
-	const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-	const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+export async function fetchImageBytes(url: string, timeoutMs = 1200): Promise<Uint8Array | null> {
+	const controller = new AbortController();
+	const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 	try {
-		// satori は WebP をデコードできないため、Bluesky CDN の画像は @jpeg を付けて取得する。
+		// Bluesky CDN の画像は形式を揃えるため @jpeg を付けて取得する。
 		// buildBlobCdnUrl が返すURLは既に @jpeg 済みのため、
 		// 二重付与(...@jpeg@jpeg は404になる)しないよう既に付いている場合はスキップする。
 		const fetchUrl = url.includes('cdn.bsky.app') && !url.endsWith('@jpeg') ? `${url}@jpeg` : url;
-		const res = await fetch(fetchUrl, controller ? { signal: controller.signal } : undefined);
+		const res = await fetch(fetchUrl, { signal: controller.signal });
 		if (!res.ok) return null;
-		const contentType = res.headers.get('content-type') || 'image/jpeg';
-		const bytes = new Uint8Array(await res.arrayBuffer());
-		return `data:${contentType};base64,${bytesToBase64(bytes)}`;
+		return new Uint8Array(await res.arrayBuffer());
 	} catch {
 		return null;
 	} finally {
-		if (timeoutId !== null) clearTimeout(timeoutId);
+		clearTimeout(timeoutId);
 	}
 }
 
@@ -98,40 +72,47 @@ export function avatarThumbnailUrl(url: string): string {
 	return url.replace('https://cdn.bsky.app/img/avatar/', 'https://cdn.bsky.app/img/avatar_thumbnail/');
 }
 
-export function buildAvatarNode(
-	dataUri: string | null,
+type Style = NonNullable<Node['style']>;
+
+// ノードから参照する画像の名前。実体は描画時に images で渡す
+const IMAGE = { icon: 'icon', avatar: 'avatar', sender: 'sender', background: 'background' } as const;
+
+function box(style: Style, children: (Node | null)[]): Node {
+	return { type: 'container', style: { display: 'flex', ...style }, children: children.filter((c) => c !== null) };
+}
+
+function text(value: string, style: Style): Node {
+	return { type: 'text', text: value, style };
+}
+
+const SINGLE_LINE: Style = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
+
+function buildAvatarNode(
+	src: string | null,
 	label: string,
 	size: number,
-	colors: { background: string; color: string } = { background: '#334155', color: '#cbd5e1' },
+	colors: { background: string; color: string },
 	fontSize: number = Math.round(size / 2)
-) {
-	return dataUri
-		? {
-				type: 'img',
-				props: {
-					src: dataUri,
-					style: { width: `${size}px`, height: `${size}px`, borderRadius: '50%', objectFit: 'cover' }
-				}
-			}
-		: {
-				type: 'div',
-				props: {
-					style: {
-						width: `${size}px`,
-						height: `${size}px`,
-						borderRadius: '50%',
-						background: colors.background,
-						color: colors.color,
-						display: 'flex',
-						alignItems: 'center',
-						justifyContent: 'center',
-						fontSize: `${fontSize}px`,
-						fontWeight: 700,
-						fontFamily: '"Noto Sans JP"'
-					},
-					children: label[0].toUpperCase()
-				}
-			};
+): Node {
+	if (src) {
+		return {
+			type: 'image',
+			src,
+			style: { width: size, height: size, borderRadius: size / 2, objectFit: 'cover', flexShrink: 0 }
+		};
+	}
+	return box(
+		{
+			width: size,
+			height: size,
+			borderRadius: size / 2,
+			backgroundColor: colors.background,
+			alignItems: 'center',
+			justifyContent: 'center',
+			flexShrink: 0
+		},
+		[text([...label][0].toUpperCase(), { color: colors.color, fontSize })]
+	);
 }
 
 export function buildQuestionNode(body: string, hasHeader = false, color = '#0f172a') {
@@ -140,446 +121,180 @@ export function buildQuestionNode(body: string, hasHeader = false, color = '#0f1
 		? (len <= 30 ? 56 : len <= 60 ? 40 : len <= 100 ? 32 : 30)
 		: (len <= 30 ? 64 : len <= 60 ? 48 : len <= 100 ? 36 : 28);
 	return {
-		type: 'div',
-		props: {
-			style: {
-				display: 'flex',
-				fontSize: `${fontSize}px`,
-				fontWeight: 400,
-				color,
-				lineHeight: 1.5,
-				maxWidth: '1000px',
-				textAlign: 'center',
-				wordBreak: 'break-all',
-				fontFamily: '"Noto Sans JP"'
-			},
-			// フォームから送られた本文の改行は CRLF で、CR は字形が無く「▪」として描かれてしまう
-			children: body.replace(/\r\n?/g, '\n')
-		}
-	};
-}
-
-export function buildLogoNode(
-	icon: string,
-	opts: {
-		iconSize: number;
-		titleFontSize: number;
-		domainFontSize: number;
-		gap?: number;
-		innerGap?: number;
-		titleColor?: string;
-		domainColor?: string;
-	}
-) {
-	const {
-		iconSize,
-		titleFontSize,
-		domainFontSize,
-		gap = 16,
-		innerGap = 8,
-		titleColor = '#0ea5e9',
-		domainColor = '#94a3b8'
-	} = opts;
-	return {
-		type: 'div',
-		props: {
-			style: { display: 'flex', alignItems: 'center', gap: `${gap}px`, flexShrink: 0 },
-			children: [
-				{ type: 'img', props: { src: icon, width: iconSize, height: iconSize } },
-				{
-					type: 'div',
-					props: {
-						style: {
-							display: 'flex',
-							flexDirection: 'column',
-							alignItems: 'flex-end',
-							gap: `${innerGap}px`
-						},
-						children: [
-							{
-								type: 'div',
-								props: {
-									style: {
-										fontSize: `${titleFontSize}px`,
-										fontWeight: 700,
-										color: titleColor,
-										fontFamily: '"KillGothic"'
-									},
-									children: 'めやすあっと'
-								}
-							},
-							{
-								type: 'div',
-								props: {
-									style: {
-										fontSize: `${domainFontSize}px`,
-										color: domainColor,
-										fontFamily: '"KillGothic"'
-									},
-									children: 'meyasuat.suibari.com'
-								}
-							}
-						]
-					}
-				}
-			]
-		}
-	};
-}
-
-function buildBackgroundLayer(opts: {
-	backgroundImageDataUri: string | null | undefined;
-	innerStyle: Record<string, unknown>;
-	children: unknown;
-}) {
-	const { backgroundImageDataUri, innerStyle, children } = opts;
-	if (!backgroundImageDataUri) {
-		return { style: { background: '#ffffff', ...innerStyle }, children };
-	}
-	const scrim = 'rgba(255, 255, 255, 0.68)';
-	return {
+		type: 'text' as const,
+		// フォームから送られた本文の改行は CRLF で、CR は字形が無く「▪」として描かれてしまう
+		text: body.replace(/\r\n?/g, '\n'),
 		style: {
-			display: 'flex',
-			flexDirection: 'column',
-			position: 'relative',
-			backgroundImage: `url(${backgroundImageDataUri})`,
-			backgroundSize: 'cover',
-			backgroundPosition: 'center'
-		},
-		children: [
-			{
-				type: 'div',
-				props: {
-					style: {
-						display: 'flex',
-						position: 'absolute',
-						top: 0,
-						left: 0,
-						right: 0,
-						bottom: 0,
-						background: scrim,
-						zIndex: 1
-					}
-				}
-			},
-			{
-				type: 'div',
-				props: {
-					style: { position: 'relative', zIndex: 4, width: '100%', height: '100%', ...innerStyle },
-					children
-				}
-			}
-		]
+			fontSize,
+			color,
+			lineHeight: 1.5,
+			maxWidth: 1000,
+			textAlign: 'center' as const,
+			wordBreak: 'break-all' as const
+		}
 	};
 }
 
-export function buildMessageOgSvgNode({
+function buildLogoNode(
+	theme: OgTheme,
+	opts: { iconSize: number; titleFontSize: number; domainFontSize: number; gap: number; innerGap: number }
+): Node {
+	const { iconSize, titleFontSize, domainFontSize, gap, innerGap } = opts;
+	return box({ alignItems: 'center', gap, flexShrink: 0 }, [
+		box(
+			{
+				width: iconSize,
+				height: iconSize,
+				backgroundColor: theme.flat.logoTitle,
+				maskImage: `url(${IMAGE.icon})`,
+				maskSize: '100% 100%'
+			},
+			[]
+		),
+		box({ flexDirection: 'column', alignItems: 'flex-end', gap: innerGap }, [
+			text('めやすあっと', { fontSize: titleFontSize, color: theme.flat.logoTitle, fontFamily: KILL }),
+			text('meyasuat.suibari.com', { fontSize: domainFontSize, color: theme.flat.logoDomain, fontFamily: KILL })
+		])
+	]);
+}
+
+// 背景画像があれば敷き、文字が読めるよう白い膜を重ねる
+function buildCard(hasBackground: boolean, style: Style, children: (Node | null)[]): Node {
+	const fill: Style = { position: 'absolute', top: 0, left: 0, width: OG_WIDTH, height: OG_HEIGHT };
+	return box({ position: 'relative', width: OG_WIDTH, height: OG_HEIGHT, backgroundColor: '#ffffff', fontFamily: NOTO }, [
+		hasBackground ? { type: 'image', src: IMAGE.background, style: { ...fill, objectFit: 'cover' } } : null,
+		hasBackground ? box({ ...fill, backgroundColor: 'rgba(255, 255, 255, 0.68)' }, []) : null,
+		box({ ...fill, flexDirection: 'column', padding: 64, ...style }, children)
+	]);
+}
+
+export function buildMessageOgNode({
 	body,
 	sender,
 	creatorName,
 	boxName,
-	senderAvatarDataUri,
-	creatorAvatarDataUri,
-	icon,
+	hasSenderAvatar = false,
+	hasCreatorAvatar = false,
 	theme = getOgTheme(undefined),
-	backgroundImageDataUri = null
+	hasBackground = false
 }: {
 	body: string;
 	sender: { displayName: string | null; handle: string } | null;
 	creatorName: string;
 	boxName: string;
-	senderAvatarDataUri: string | null;
-	creatorAvatarDataUri: string | null;
-	icon: string;
+	hasSenderAvatar?: boolean;
+	hasCreatorAvatar?: boolean;
 	theme?: OgTheme;
-	backgroundImageDataUri?: string | null;
-}) {
+	hasBackground?: boolean;
+}): Node {
 	const textSet = theme.flat;
-	const displayCreatorName = truncateText(creatorName, 18);
-	const displayBoxName = truncateText(boxName, 14);
 	const senderName = sender ? (sender.displayName ?? sender.handle) : null;
-	const senderAvatarColors = { background: textSet.avatarFallbackBgAlt, color: textSet.avatarFallbackFgAlt };
-	const headerNode = sender
-		? {
-				type: 'div',
-				props: {
-					style: { display: 'flex', alignItems: 'center', gap: '12px' },
-					children: [
-						buildAvatarNode(senderAvatarDataUri, senderName!, 48, senderAvatarColors),
-						{
-							type: 'div',
-							props: {
-								style: { fontSize: '28px', color: textSet.headerText, fontFamily: '"Noto Sans JP"' },
-								children: `${truncateText(senderName!, 12, '…')}さんからのメッセージ`
-							}
-						}
-					]
-				}
-			}
-		: null;
+	const avatarColors = { background: textSet.avatarFallbackBgAlt, color: textSet.avatarFallbackFgAlt };
 
-	const bg = buildBackgroundLayer({
-		backgroundImageDataUri,
-		innerStyle: { display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: '64px' },
-		children: [
-			headerNode,
-			{
-				type: 'div',
-				props: {
-					style: {
-						display: 'flex',
-						flex: 1,
-						alignItems: 'center',
-						justifyContent: 'center',
-						overflow: 'hidden'
-					},
-					children: buildQuestionNode(body, !!sender, textSet.headline)
-				}
-			},
-			{
-				type: 'div',
-				props: {
-					style: {
-						display: 'flex',
-						alignItems: 'flex-end',
-						justifyContent: 'space-between'
-					},
-					children: [
-						{
-							type: 'div',
-							props: {
-								style: {
-									display: 'flex',
-									alignItems: 'center',
-									gap: '16px',
-									width: '620px',
-									flexShrink: 1
-								},
-								children: [
-									buildAvatarNode(creatorAvatarDataUri, creatorName, 48, senderAvatarColors),
-									{
-										type: 'div',
-										props: {
-											style: {
-												fontSize: '24px',
-												color: textSet.muted,
-												fontFamily: '"KillGothic"',
-												flexShrink: 1,
-												whiteSpace: 'nowrap',
-												overflow: 'hidden',
-												textOverflow: 'ellipsis'
-											},
-											children: `${displayCreatorName} の ${displayBoxName}`
-										}
-									}
-								]
-							}
-						},
-						buildLogoNode(icon, {
-							iconSize: 52,
-							titleFontSize: 48,
-							domainFontSize: 14,
-							gap: 12,
-							innerGap: 4,
-							titleColor: textSet.logoTitle,
-							domainColor: textSet.logoDomain
-						})
-					]
-				}
-			}
-		].filter(Boolean)
-	});
-
-	return {
-		type: 'div',
-		props: {
-			style: {
-				width: '1200px',
-				height: '630px',
-				fontFamily: '"Noto Sans JP", sans-serif',
-				...bg.style
-			},
-			children: bg.children
-		}
-	};
+	return buildCard(hasBackground, { justifyContent: 'space-between' }, [
+		senderName !== null
+			? box({ alignItems: 'center', gap: 12 }, [
+					buildAvatarNode(hasSenderAvatar ? IMAGE.sender : null, senderName, 48, avatarColors),
+					text(`${truncateText(senderName, 12, '…')}さんからのメッセージ`, { fontSize: 28, color: textSet.headerText })
+				])
+			: null,
+		box({ flexGrow: 1, flexShrink: 1, flexBasis: 0, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, [
+			buildQuestionNode(body, !!sender, textSet.headline)
+		]),
+		box({ alignItems: 'flex-end', justifyContent: 'space-between' }, [
+			box({ alignItems: 'center', gap: 16, width: 620, flexShrink: 1 }, [
+				buildAvatarNode(hasCreatorAvatar ? IMAGE.avatar : null, creatorName, 48, avatarColors),
+				text(`${truncateText(creatorName, 18)} の ${truncateText(boxName, 14)}`, {
+					fontSize: 24,
+					color: textSet.muted,
+					fontFamily: KILL,
+					flexShrink: 1,
+					...SINGLE_LINE
+				})
+			]),
+			buildLogoNode(theme, { iconSize: 52, titleFontSize: 48, domainFontSize: 14, gap: 12, innerGap: 4 })
+		])
+	]);
 }
 
-export function buildUserOgSvgNode({
+export function buildUserOgNode({
 	name,
 	handle,
 	boxName,
-	avatarDataUri,
-	icon,
+	hasAvatar = false,
 	theme = getOgTheme(undefined),
-	backgroundImageDataUri = null
+	hasBackground = false
 }: {
 	name: string;
 	handle: string;
 	boxName: string;
-	avatarDataUri: string | null;
-	icon: string;
+	hasAvatar?: boolean;
 	theme?: OgTheme;
-	backgroundImageDataUri?: string | null;
-}) {
+	hasBackground?: boolean;
+}): Node {
 	const textSet = theme.flat;
 	const displayName = truncateText(name, 16);
-	const displayHandle = truncateText(handle, 30);
-	const displayBoxName = truncateText(boxName, 14);
-	const avatarNode = avatarDataUri
-		? {
-				type: 'img',
-				props: {
-					src: avatarDataUri,
-					width: 140,
-					height: 140,
-					style: { borderRadius: '50%', objectFit: 'cover' }
-				}
-			}
-		: buildAvatarNode(
-				null,
-				name,
-				140,
-				{ background: textSet.avatarFallbackBg, color: textSet.avatarFallbackFg },
-				56
-			);
 
-	const bg = buildBackgroundLayer({
-		backgroundImageDataUri,
-		innerStyle: { display: 'flex', flexDirection: 'column', padding: '64px' },
-		children: [
-			{
-				type: 'div',
-				props: {
-					style: {
-						fontSize: '52px',
-						fontWeight: 700,
-						color: textSet.heading,
-						fontFamily: '"KillGothic"',
-						maxWidth: '1072px',
-						whiteSpace: 'nowrap',
-						overflow: 'hidden',
-						textOverflow: 'ellipsis'
-					},
-					children: `${displayName} の ${displayBoxName}`
-				}
-			},
-			{
-				type: 'div',
-				props: {
-					style: {
-						display: 'flex',
-						flexGrow: 1,
-						alignItems: 'center',
-						justifyContent: 'center',
-						fontSize: '80px',
-						fontWeight: 400,
-						color: textSet.headline
-					},
-					children: 'メッセージを募集中'
-				}
-			},
-			{
-				type: 'div',
-				props: {
-					style: {
-						display: 'flex',
-						alignItems: 'flex-end',
-						justifyContent: 'space-between',
-						width: '100%'
-					},
-					children: [
-						{
-							type: 'div',
-							props: {
-								style: {
-									display: 'flex',
-									alignItems: 'center',
-									gap: '24px',
-									width: '620px',
-									flexShrink: 1
-								},
-								children: [
-									avatarNode,
-									{
-										type: 'div',
-										props: {
-											style: { display: 'flex', flexDirection: 'column', flexShrink: 1 },
-											children: [
-												{
-													type: 'div',
-													props: {
-														style: {
-															fontSize: '40px',
-															fontWeight: 700,
-															color: textSet.headline,
-															flexShrink: 1
-														},
-														children: displayName
-													}
-												},
-												{
-													type: 'div',
-													props: {
-														style: {
-															fontSize: '24px',
-															color: textSet.muted,
-															marginTop: '8px',
-															flexShrink: 1
-														},
-														children: `@${displayHandle}`
-													}
-												}
-											]
-										}
-									}
-								]
-							}
-						},
-						buildLogoNode(icon, {
-							iconSize: 72,
-							titleFontSize: 64,
-							domainFontSize: 18,
-							titleColor: textSet.logoTitle,
-							domainColor: textSet.logoDomain
-						})
-					]
-				}
-			}
-		]
-	});
-
-	return {
-		type: 'div',
-		props: {
-			style: {
-				width: '1200px',
-				height: '630px',
-				fontFamily: '"Noto Sans JP", sans-serif',
-				...bg.style
-			},
-			children: bg.children
-		}
-	};
+	return buildCard(hasBackground, {}, [
+		text(`${displayName} の ${truncateText(boxName, 14)}`, {
+			fontSize: 52,
+			color: textSet.heading,
+			fontFamily: KILL,
+			maxWidth: 1072,
+			...SINGLE_LINE
+		}),
+		box({ flexGrow: 1, alignItems: 'center', justifyContent: 'center' }, [
+			text('メッセージを募集中', { fontSize: 80, color: textSet.headline })
+		]),
+		box({ alignItems: 'flex-end', justifyContent: 'space-between', width: '100%' }, [
+			box({ alignItems: 'center', gap: 24, width: 620, flexShrink: 1 }, [
+				buildAvatarNode(
+					hasAvatar ? IMAGE.avatar : null,
+					name,
+					140,
+					{ background: textSet.avatarFallbackBg, color: textSet.avatarFallbackFg },
+					56
+				),
+				box({ flexDirection: 'column', flexShrink: 1 }, [
+					text(displayName, { fontSize: 40, color: textSet.headline }),
+					text(`@${truncateText(handle, 30)}`, { fontSize: 24, color: textSet.muted, marginTop: 8 })
+				])
+			]),
+			buildLogoNode(theme, { iconSize: 72, titleFontSize: 64, domainFontSize: 18, gap: 16, innerGap: 8 })
+		])
+	]);
 }
 
+// 絵文字などフォントに無い文字の代わりに描く小さな四角。既定の「☒」は大きくて文章が読みにくい。
+// 外部の絵文字画像は、描画のたびの取得と外部への依存が増えるため使わない。
+const MISSING_GLYPH = `data:image/svg+xml,${encodeURIComponent(
+	'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect x="15" y="15" width="10" height="10" fill="#0f172a"/></svg>'
+)}`;
+
+// ノードをPNGにする。images はノードの src / url() から参照する名前と画像の組
 export async function renderOgPng(
-	node: Parameters<typeof satori>[0],
-	fonts: { noto: ArrayBuffer; kill: ArrayBuffer }
+	node: Node,
+	appUrl: string,
+	images: Partial<Record<(typeof IMAGE)[keyof typeof IMAGE], Uint8Array | null>> = {},
+	size = { width: OG_WIDTH, height: OG_HEIGHT }
 ): Promise<Uint8Array> {
-	const svg = await satori(node, {
-		width: 1200,
-		height: 630,
-		fonts: [
-			{ name: 'Noto Sans JP', data: fonts.noto, weight: 400, style: 'normal' },
-			{ name: 'KillGothic', data: fonts.kill, weight: 400, style: 'normal' }
-		]
-	});
-	const resvg = new Resvg(svg, { fitTo: { mode: 'width', value: 1200 } });
-	return resvg.render().asPng();
+	const [renderer, icon] = await Promise.all([loadRenderer(appUrl), loadIcon(appUrl)]);
+	try {
+		return await renderer.render(node, {
+			...size,
+			format: 'png',
+			loadFallbacks: (missing) => missing.map(({ grapheme }) => ({ type: 'image', grapheme, src: MISSING_GLYPH })),
+			images: Object.entries({ ...images, icon }).flatMap(([src, data]) => (data ? [{ src, data }] : []))
+		});
+	} catch (e) {
+		// CPU上限で描画が途中で打ち切られると Renderer が使用中のまま壊れうるので、次は作り直す
+		rendererCache = null;
+		throw e;
+	}
 }
 
 // OGP画像1枚分の入力。サーバー(/api/og/spec/...)が解決してブラウザへ渡し、ブラウザ側で描画する。
-// 画像はURLで持ち、描画時に resolveImage でdata URIへ変換する(サーバーは直接、ブラウザはプロキシ経由)。
+// 画像はURLで持ち、描画時に resolveImage で取得する(サーバーは直接、ブラウザはプロキシ経由)。
 export type OgSpec =
 	| {
 			kind: 'box';
@@ -604,55 +319,48 @@ export type OgSpec =
 export async function renderOgSpec(
 	spec: OgSpec,
 	opts: {
-		fonts: { noto: ArrayBuffer; kill: ArrayBuffer };
 		appUrl: string;
-		resolveImage: (url: string) => Promise<string | null>;
+		resolveImage: (url: string) => Promise<Uint8Array | null>;
 	}
 ): Promise<Uint8Array> {
-	const { fonts, appUrl, resolveImage } = opts;
+	const { appUrl, resolveImage } = opts;
 	const theme = getOgTheme(spec.colorTheme);
-	const image = (url: string | null) => (url ? resolveImage(url) : Promise.resolve<string | null>(null));
-	const avatar = (url: string | null) => image(url && avatarThumbnailUrl(url));
-	const icon = await loadIcon(appUrl, theme.flat.logoTitle);
+	const image = (url: string | null) => (url ? resolveImage(url) : Promise.resolve(null));
+	const avatarImage = (url: string | null) => image(url && avatarThumbnailUrl(url));
 
 	if (spec.kind === 'box') {
-		const [avatarDataUri, backgroundImageDataUri] = await Promise.all([
-			avatar(spec.avatarUrl),
-			image(spec.backgroundUrl)
-		]);
+		const [avatar, background] = await Promise.all([avatarImage(spec.avatarUrl), image(spec.backgroundUrl)]);
 		return renderOgPng(
-			buildUserOgSvgNode({
+			buildUserOgNode({
 				name: spec.name,
 				handle: spec.handle,
 				boxName: spec.boxName,
-				avatarDataUri,
-				icon,
+				hasAvatar: !!avatar,
 				theme,
-				backgroundImageDataUri
+				hasBackground: !!background
 			}),
-			fonts
+			appUrl,
+			{ avatar, background }
 		);
 	}
 
-	const [senderAvatarDataUri, creatorAvatarDataUri, backgroundImageDataUri] = await Promise.all([
-		avatar(spec.sender?.avatarUrl ?? null),
-		avatar(spec.creatorAvatarUrl),
+	const [sender, avatar, background] = await Promise.all([
+		avatarImage(spec.sender?.avatarUrl ?? null),
+		avatarImage(spec.creatorAvatarUrl),
 		image(spec.backgroundUrl)
 	]);
 	return renderOgPng(
-		buildMessageOgSvgNode({
+		buildMessageOgNode({
 			body: spec.body,
 			sender: spec.sender,
 			creatorName: spec.creatorName,
 			boxName: spec.boxName,
-			senderAvatarDataUri,
-			creatorAvatarDataUri,
-			icon,
+			hasSenderAvatar: !!sender,
+			hasCreatorAvatar: !!avatar,
 			theme,
-			backgroundImageDataUri
+			hasBackground: !!background
 		}),
-		fonts
+		appUrl,
+		{ sender, avatar, background }
 	);
 }
-
-export { satori, Resvg };

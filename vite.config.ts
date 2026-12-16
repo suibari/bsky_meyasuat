@@ -32,7 +32,7 @@ export default defineConfig({
 		})
 	],
 	optimizeDeps: {
-		exclude: ['@resvg/resvg-wasm'],
+		exclude: ['@takumi-rs/wasm'],
 		// 受信箱(Spaces)のクライアントが使う。開発サーバーで実行時に見つかって再バンドルされると、
 		// 古いチャンクと混ざってブラウザで読み込めなくなるため、起動時にまとめて事前バンドルする
 		include: ['@atproto/space', '@atproto/crypto'],

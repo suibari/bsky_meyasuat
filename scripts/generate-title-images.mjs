@@ -1,5 +1,5 @@
 // Generate English title images (title-en.png, title-nav-en.png) using the same
-// Satori+resvg pipeline as the OGP card generation.
+// takumi pipeline as the OGP card generation.
 import { createServer } from 'vite';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -26,24 +26,11 @@ const images = [
 	}
 ];
 
-function buildTextSvgNode(text, fontSize, color) {
+function buildTextNode({ text, width, height, fontSize, color }) {
 	return {
-		type: 'div',
-		props: {
-			style: {
-				display: 'flex',
-				alignItems: 'center',
-				justifyContent: 'center',
-				width: '100%',
-				height: '100%',
-				backgroundColor: 'transparent',
-				fontSize: `${fontSize}px`,
-				fontWeight: 700,
-				color: color,
-				fontFamily: '"KillGothic"'
-			},
-			children: text
-		}
+		type: 'container',
+		style: { display: 'flex', alignItems: 'center', justifyContent: 'center', width, height },
+		children: [{ type: 'text', text, style: { fontSize, color, fontFamily: 'KillGothic' } }]
 	};
 }
 
@@ -58,34 +45,10 @@ async function main() {
 		const og = await vite.ssrLoadModule('/src/lib/server/og.ts');
 
 		await og.ensureInit();
-		const fonts = await og.loadFonts(appUrl);
 
-		for (const { file, text, width, height, fontSize, color } of images) {
-			const svg = await og.satori(
-				{
-					type: 'div',
-					props: {
-						style: {
-							width: `${width}px`,
-							height: `${height}px`,
-							display: 'flex',
-							alignItems: 'center',
-							justifyContent: 'center'
-						},
-						children: buildTextSvgNode(text, fontSize, color)
-					}
-				},
-				{
-					width,
-					height,
-					fonts: [
-						{ name: 'KillGothic', data: fonts.kill, weight: 700, style: 'normal' }
-					]
-				}
-			);
-
-			const resvg = new og.Resvg(svg, { fitTo: { mode: 'width', value: width } });
-			const png = resvg.render().asPng();
+		for (const { file, ...image } of images) {
+			const { width, height } = image;
+			const png = await og.renderOgPng(buildTextNode(image), appUrl, {}, { width, height });
 
 			const outPath = path.join(outDir, file);
 			await writeFile(outPath, png);
