@@ -1,7 +1,7 @@
 import { error, isHttpError } from '@sveltejs/kit';
 import type { R2ListOptions, R2Object, R2ObjectBody } from '@cloudflare/workers-types';
 import { OG_BACKGROUND_HEADER, OG_STATE_HEADER } from '$lib/og/state.js';
-import { ensureInit, loadFonts, fetchImageAsDataUri, renderOgSpec } from '$lib/server/og.js';
+import { OG_HEIGHT, OG_WIDTH, ensureInit, fetchImageBytes, renderOgSpec } from '$lib/server/og.js';
 import { ogImageKey, ogImageKeyPrefix, ogImagePrefix, ogImageVersionPrefix, ogLiveKey, ogLiveMessageId, ogLivePrefix, OG_LIVE_ROOT, deleteR2Prefix } from '$lib/server/r2.js';
 import type { OgSpec } from '$lib/og/core.js';
 import type { ResolvedOgSpec } from '$lib/server/ogSpec.js';
@@ -18,8 +18,6 @@ const ATTEMPT_INTERVAL_MS = DAY_MS;
 // 1回のダッシュボード表示で描き直す上限。残りは次の表示で直す
 const MAX_REPAIRS = 10;
 const MAX_UPLOAD_BYTES = 2_000_000;
-const OG_WIDTH = 1200;
-const OG_HEIGHT = 630;
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 // 描画内容(spec)のハッシュ。保存時と配信時で同じspecなら同じキーになり、内容が変われば保存済み画像は使われない。
@@ -75,19 +73,17 @@ async function renderFallback(
 ): Promise<{ png: Uint8Array; degraded: Degraded }> {
 	const appUrl = env.PUBLIC_APP_URL || origin;
 	await ensureInit();
-	const fonts = await loadFonts(appUrl);
 	let imageFailed = false;
 	let backgroundMissing = spec.backgroundUrl !== null && !withBackground;
 	const png = await renderOgSpec(
 		withBackground ? spec : { ...spec, backgroundUrl: null },
 		{
-			fonts,
 			appUrl,
 			resolveImage: async (url) => {
-				const dataUri = await fetchImageAsDataUri(url);
-				if (!dataUri && url === spec.backgroundUrl) backgroundMissing = true;
-				else if (!dataUri) imageFailed = true;
-				return dataUri;
+				const bytes = await fetchImageBytes(url);
+				if (!bytes && url === spec.backgroundUrl) backgroundMissing = true;
+				else if (!bytes) imageFailed = true;
+				return bytes;
 			}
 		}
 	);

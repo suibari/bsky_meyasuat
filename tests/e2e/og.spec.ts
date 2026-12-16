@@ -254,30 +254,35 @@ test.describe('背景つきの箱', () => {
 		await expect(page.getByText('一部のリンクカードの画像に背景を入れられませんでした')).toHaveCount(0);
 	});
 
-	test('背景を取れなかったときは保存せず、ダッシュボードとシェア画面で知らせ、やり直せば直る', async ({ page }) => {
-		await login(page, BG_SESSION_ID);
-		const messagePath = answerPath();
-		await page.request.get(served(messagePath));
-		await expect.poll(() => degraded(page)).not.toEqual([]);
+	for (const [label, failed] of [
+		['取得に失敗した', null],
+		['画像でないデータが返った', Buffer.from('<!doctype html>')]
+	] as const) {
+		test(`背景を取れなかったとき(${label})は保存せず、ダッシュボードとシェア画面で知らせ、やり直せば直る`, async ({ page }) => {
+			await login(page, BG_SESSION_ID);
+			const messagePath = answerPath();
+			await page.request.get(served(messagePath));
+			await expect.poll(() => degraded(page)).not.toEqual([]);
 
-		await mockBackground(page, null);
-		const puts: string[] = [];
-		page.on('request', (req) => req.method() === 'PUT' && puts.push(req.url()));
-		await page.goto('/dashboard');
-		const dashboardNotice = page.getByText('一部のリンクカードの画像に背景を入れられませんでした');
-		await expect(dashboardNotice).toBeVisible({ timeout: 30_000 });
+			await mockBackground(page, failed);
+			const puts: string[] = [];
+			page.on('request', (req) => req.method() === 'PUT' && puts.push(req.url()));
+			await page.goto('/dashboard');
+			const dashboardNotice = page.getByText('一部のリンクカードの画像に背景を入れられませんでした');
+			await expect(dashboardNotice).toBeVisible({ timeout: 30_000 });
 
-		await page.goto(messagePath);
-		await openShare(page, 'シェアする');
-		const shareNotice = page.getByText('背景の入っていない画像になっています');
-		await expect(shareNotice).toBeVisible();
-		expect(puts).toEqual([]);
+			await page.goto(messagePath);
+			await openShare(page, 'シェアする');
+			const shareNotice = page.getByText('背景の入っていない画像になっています');
+			await expect(shareNotice).toBeVisible();
+			expect(puts).toEqual([]);
 
-		await mockBackground(page, await redPng(page));
-		await page.getByRole('dialog').getByRole('button', { name: 'もう一度試す' }).click();
-		await expect(shareNotice).toHaveCount(0);
-		expect(await cornerColor(page, served(messagePath))).toBe('red');
-	});
+			await mockBackground(page, await redPng(page));
+			await page.getByRole('dialog').getByRole('button', { name: 'もう一度試す' }).click();
+			await expect(shareNotice).toHaveCount(0);
+			expect(await cornerColor(page, served(messagePath))).toBe('red');
+		});
+	}
 
 	test('集計は誰でも読めるが件数だけを返し、クエリつきは断る', async ({ request }) => {
 		const res = await request.get('/api/og/health');

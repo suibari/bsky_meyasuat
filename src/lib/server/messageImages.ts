@@ -5,7 +5,7 @@ import { r2KeyToUrl } from '$lib/server/r2.js';
 type Env = App.Platform['env'];
 
 // OGP背景にもこのフルサイズ版を使う。背景はアップロード時に1200x630へクロップ済みなので
-// OGPと等倍で描画でき、feed_thumbnail(1000x525)を拡大するより画質が良くresvgのCPU負荷も約半分になる。
+// OGPと等倍で描画でき、feed_thumbnail(1000x525)を拡大するより画質が良く、描画のCPU負荷も軽い。
 export function buildBlobCdnUrl(did: string, cid: string): string {
 	return `https://cdn.bsky.app/img/feed_fullsize/plain/${did}/${cid}@jpeg`;
 }

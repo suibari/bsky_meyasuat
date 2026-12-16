@@ -7,9 +7,10 @@ import type { R2Bucket } from '@cloudflare/workers-types';
 const render = vi.hoisted(() => ({ calls: 0, imageFails: false, backgroundFails: false, backgrounds: [] as (string | null)[], during: null as null | (() => Promise<void>) }));
 vi.mock('$lib/server/og.js', () => ({
 	ensureInit: async () => {},
-	loadFonts: async () => ({}),
-	fetchImageAsDataUri: async (url: string) => ((url.endsWith('/bg') ? render.backgroundFails : render.imageFails) ? null : 'data:,'),
-	renderOgSpec: async (spec: { avatarUrl: string | null; backgroundUrl: string | null }, opts: { resolveImage: (u: string) => Promise<string | null> }) => {
+	OG_WIDTH: 1200,
+	OG_HEIGHT: 630,
+	fetchImageBytes: async (url: string) => ((url.endsWith('/bg') ? render.backgroundFails : render.imageFails) ? null : new Uint8Array(1)),
+	renderOgSpec: async (spec: { avatarUrl: string | null; backgroundUrl: string | null }, opts: { resolveImage: (u: string) => Promise<unknown> }) => {
 		render.calls++;
 		render.backgrounds.push(spec.backgroundUrl);
 		if (spec.backgroundUrl) await opts.resolveImage(spec.backgroundUrl);

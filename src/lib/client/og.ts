@@ -1,20 +1,16 @@
 // ブラウザでOGP画像を描画する。WorkersのFreeプランではサーバー側の描画(背景入りで100ms超)が
 // CPU上限(10ms)を超えるため、プレビュー・保存用の画像はすべてここで生成する。
-import yogaWasmUrl from 'satori/yoga.wasm?url';
-import resvgWasmUrl from '@resvg/resvg-wasm/index_bg.wasm?url';
+import takumiWasmUrl from '@takumi-rs/wasm/takumi_wasm_bg.wasm?url';
 import { OG_BACKGROUND_HEADER } from '$lib/og/state.js';
-import { initSatori, initResvg, loadFonts, bytesToBase64, renderOgSpec, type OgSpec } from '$lib/og/core.js';
+import { drawableImage, initTakumi, renderOgSpec, type OgSpec } from '$lib/og/core.js';
 
 let initPromise: Promise<void> | null = null;
 
 function ensureInit(): Promise<void> {
 	initPromise ??= (async () => {
-		const [resvg, yoga] = await Promise.all([
-			fetch(resvgWasmUrl).then((r) => r.arrayBuffer()),
-			fetch(yogaWasmUrl).then((r) => r.arrayBuffer())
-		]);
-		await initResvg(resvg);
-		await initSatori(yoga);
+		const bytes = await fetch(takumiWasmUrl).then((r) => r.arrayBuffer());
+		// 大きいwasmの同期コンパイルはメインスレッドでは許されないブラウザがあるため、先に非同期で済ませる
+		initTakumi({ module: await WebAssembly.compile(bytes) });
 	})().catch((e) => {
 		initPromise = null;
 		throw e;
@@ -27,13 +23,12 @@ export function ogImageProxyUrl(url: string): string {
 }
 
 // 手元の画像(blob:/data:)はそのまま、外部(Bluesky CDN)はCORSが無いので同一オリジンのプロキシ経由で読む
-async function resolveImage(url: string): Promise<string | null> {
+async function resolveImage(url: string): Promise<Uint8Array | null> {
 	try {
 		const local = url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('/');
 		const res = await fetch(local ? url : ogImageProxyUrl(url));
 		if (!res.ok) return null;
-		const type = res.headers.get('content-type') || 'image/jpeg';
-		return `data:${type};base64,${bytesToBase64(new Uint8Array(await res.arrayBuffer()))}`;
+		return drawableImage(new Uint8Array(await res.arrayBuffer()));
 	} catch {
 		return null;
 	}
@@ -42,11 +37,8 @@ async function resolveImage(url: string): Promise<string | null> {
 // 背景は無くても描画できてしまい、抜けたことに気づけない。一度だけやり直し、それでも取れなければ失敗にする
 export async function renderOgBlob(spec: OgSpec): Promise<Blob> {
 	await ensureInit();
-	const appUrl = location.origin;
-	const fonts = await loadFonts(appUrl);
 	const png = await renderOgSpec(spec, {
-		fonts,
-		appUrl,
+		appUrl: location.origin,
 		resolveImage: async (url) => {
 			const image = await resolveImage(url);
 			if (image || url !== spec.backgroundUrl) return image;
