@@ -2,6 +2,7 @@
 // CPU上限(10ms)を超えるため、プレビュー・保存用の画像はすべてここで生成する。
 import yogaWasmUrl from 'satori/yoga.wasm?url';
 import resvgWasmUrl from '@resvg/resvg-wasm/index_bg.wasm?url';
+import { OG_BACKGROUND_HEADER } from '$lib/og/state.js';
 import { initSatori, initResvg, loadFonts, bytesToBase64, renderOgSpec, type OgSpec } from '$lib/og/core.js';
 
 let initPromise: Promise<void> | null = null;
@@ -38,20 +39,22 @@ async function resolveImage(url: string): Promise<string | null> {
 	}
 }
 
-// 背景は取れなくても描画できてしまうので、取れなければ一度だけやり直し、それでも駄目なら失敗にする
-async function resolveImageRequiringBackground(spec: OgSpec, url: string): ReturnType<typeof resolveImage> {
-	const image = await resolveImage(url);
-	if (image || url !== spec.backgroundUrl) return image;
-	const retried = await resolveImage(url);
-	if (!retried) throw new Error('Failed to load OGP background');
-	return retried;
-}
-
-export async function renderOgBlob(spec: OgSpec, resolve = resolveImage): Promise<Blob> {
+// 背景は無くても描画できてしまい、抜けたことに気づけない。一度だけやり直し、それでも取れなければ失敗にする
+export async function renderOgBlob(spec: OgSpec): Promise<Blob> {
 	await ensureInit();
 	const appUrl = location.origin;
 	const fonts = await loadFonts(appUrl);
-	const png = await renderOgSpec(spec, { fonts, appUrl, resolveImage: resolve });
+	const png = await renderOgSpec(spec, {
+		fonts,
+		appUrl,
+		resolveImage: async (url) => {
+			const image = await resolveImage(url);
+			if (image || url !== spec.backgroundUrl) return image;
+			const retried = await resolveImage(url);
+			if (!retried) throw new Error('Failed to load OGP background');
+			return retried;
+		}
+	});
 	return new Blob([png as BlobPart], { type: 'image/png' });
 }
 
@@ -67,9 +70,12 @@ export async function publishOgImage(handle: string, messageId?: string): Promis
 	const specRes = await fetch(`/api/og/spec${path}`);
 	if (!specRes.ok) throw new Error(`Failed to load OGP spec: ${specRes.status}`);
 	const spec = (await specRes.json()) as OgSpec;
-	// 背景の抜けた画像を保存すると完成品として配信され続けるので、保存せずに失敗させる
-	const blob = await renderOgBlob(spec, (url) => resolveImageRequiringBackground(spec, url));
-	const putRes = await fetch(`/api/og${path}`, { method: 'PUT', body: blob, headers: { 'Content-Type': 'image/png' } });
+	const blob = await renderOgBlob(spec);
+	const putRes = await fetch(`/api/og${path}`, {
+		method: 'PUT',
+		body: blob,
+		headers: { 'Content-Type': 'image/png', ...(spec.backgroundUrl ? { [OG_BACKGROUND_HEADER]: spec.backgroundUrl } : {}) }
+	});
 	if (!putRes.ok) throw new Error(`Failed to store OGP image: ${putRes.status}`);
 	return blob;
 }

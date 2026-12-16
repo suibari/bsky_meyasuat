@@ -1,7 +1,8 @@
 import { error, isHttpError } from '@sveltejs/kit';
-import type { R2ListOptions, R2ObjectBody } from '@cloudflare/workers-types';
+import type { R2ListOptions, R2Object, R2ObjectBody } from '@cloudflare/workers-types';
+import { OG_BACKGROUND_HEADER, OG_STATE_HEADER } from '$lib/og/state.js';
 import { ensureInit, loadFonts, fetchImageAsDataUri, renderOgSpec } from '$lib/server/og.js';
-import { ogImageKey, ogImageKeyPrefix, ogImagePrefix, ogImageVersionPrefix, ogLiveKey, ogLiveMessageId, ogLivePrefix, deleteR2Prefix } from '$lib/server/r2.js';
+import { ogImageKey, ogImageKeyPrefix, ogImagePrefix, ogImageVersionPrefix, ogLiveKey, ogLiveMessageId, ogLivePrefix, OG_LIVE_ROOT, deleteR2Prefix } from '$lib/server/r2.js';
 import type { OgSpec } from '$lib/og/core.js';
 import type { ResolvedOgSpec } from '$lib/server/ogSpec.js';
 
@@ -11,7 +12,9 @@ type Env = Platform['env'];
 const LONG_CACHE = 'public, max-age=86400, stale-while-revalidate=604800';
 // まだ確かめていない画像と、後で差し替わる画像
 const SHORT_CACHE = 'public, max-age=60';
-const RETRY_IMAGES_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+// 仮の画像を完成品に描き直す試みの間隔。背景つきの描画はCPU上限で打ち切られうるので、失敗を続けさせない
+const ATTEMPT_INTERVAL_MS = DAY_MS;
 // 1回のダッシュボード表示で描き直す上限。残りは次の表示で直す
 const MAX_REPAIRS = 10;
 const MAX_UPLOAD_BYTES = 2_000_000;
@@ -30,40 +33,65 @@ async function specHash(spec: OgSpec): Promise<string> {
 // - missing-image: アイコン等の取得に失敗した。日を置いて描き直す
 type Degraded = '' | 'no-background' | 'missing-image';
 
-function liveMetadata(did: string, hash: string, degraded: Degraded): Record<string, string> {
-	return degraded ? { did, hash, degraded } : { did, hash };
+// R2の画像に付ける印。degraded が無いことだけでは完成品とみなさず、background で背景の有無を明示する。
+// - background: 背景が入っている(included) / 設定に背景が無い(none)。印を導入する前の画像には付いていない
+// - since: 仮の画像になった日時。描き直しても直らない間は引き継ぐ
+// - attempted: 完成品への描き直しを最後に試みた日時
+type LiveMetadata = Record<string, string>;
+
+function liveMetadata(did: string, hash: string, spec: OgSpec, degraded: Degraded, previous: LiveMetadata = {}): LiveMetadata {
+	const background = spec.backgroundUrl === null ? 'none' : degraded ? 'missing' : 'included';
+	if (!degraded) return { did, hash, background };
+	const meta: LiveMetadata = { did, hash, background, degraded, since: (previous.degraded && previous.since) || new Date().toISOString() };
+	if (previous.attempted) meta.attempted = previous.attempted;
+	return meta;
 }
 
-function pngResponse(body: BodyInit, cacheControl: string): Response {
+// 応答に付ける状態。画像を見なくても、仮の画像が配信されていると外から分かるようにする
+function ogState(meta: LiveMetadata): string {
+	return meta.degraded || (meta.background ? 'complete' : 'unverified');
+}
+
+function pngResponse(body: BodyInit, cacheControl: string, state: string): Response {
 	return new Response(body, {
 		headers: {
 			'Content-Type': 'image/png',
 			'Cache-Control': cacheControl,
-			'Access-Control-Allow-Origin': '*'
+			'Access-Control-Allow-Origin': '*',
+			'Access-Control-Expose-Headers': OG_STATE_HEADER,
+			[OG_STATE_HEADER]: state
 		}
 	});
 }
 
 // 保存済みの画像がR2に無いときの代わりをサーバーで描画する。1回で100ms超のCPUを使い、
 // 続くとCPU上限超過(エラー1102)で打ち切られるため、結果は必ずR2へ残して描画回数を減らす。
-async function renderFallback(env: Env, origin: string, spec: OgSpec): Promise<{ png: Uint8Array; degraded: Degraded }> {
+// 背景つきの描画はCPUを2倍以上使うので、応答を待たせない裏の処理(withBackground)でだけ試す。
+async function renderFallback(
+	env: Env,
+	origin: string,
+	spec: OgSpec,
+	withBackground = false
+): Promise<{ png: Uint8Array; degraded: Degraded }> {
 	const appUrl = env.PUBLIC_APP_URL || origin;
 	await ensureInit();
 	const fonts = await loadFonts(appUrl);
 	let imageFailed = false;
+	let backgroundMissing = spec.backgroundUrl !== null && !withBackground;
 	const png = await renderOgSpec(
-		{ ...spec, backgroundUrl: null },
+		withBackground ? spec : { ...spec, backgroundUrl: null },
 		{
 			fonts,
 			appUrl,
 			resolveImage: async (url) => {
 				const dataUri = await fetchImageAsDataUri(url);
-				if (!dataUri) imageFailed = true;
+				if (!dataUri && url === spec.backgroundUrl) backgroundMissing = true;
+				else if (!dataUri) imageFailed = true;
 				return dataUri;
 			}
 		}
 	);
-	return { png, degraded: imageFailed ? 'missing-image' : spec.backgroundUrl !== null ? 'no-background' : '' };
+	return { png, degraded: backgroundMissing ? 'no-background' : imageFailed ? 'missing-image' : '' };
 }
 
 // OGP画像を返す。DBとPDSへの問い合わせ(直列で1秒以上)を待たせないよう、R2の配信用キーに画像があれば
@@ -91,7 +119,7 @@ export async function respondOgImage(
 				console.warn('[og] failed to revalidate stored image', { key, error: e instanceof Error ? e.message : String(e) });
 			})
 		);
-		return pngResponse(stored.body as unknown as ReadableStream, SHORT_CACHE);
+		return pngResponse(stored.body as unknown as ReadableStream, SHORT_CACHE, ogState(stored.customMetadata ?? {}));
 	}
 
 	const { creator, spec } = await resolve();
@@ -103,7 +131,7 @@ export async function respondOgImage(
 		const current = await env.R2.get(liveKey);
 		const meta = current?.customMetadata;
 		if (current && meta?.did === creator.did && meta.hash === hash) {
-			return pngResponse(current.body as unknown as ReadableStream, meta.degraded ? SHORT_CACHE : LONG_CACHE);
+			return pngResponse(current.body as unknown as ReadableStream, meta.degraded ? SHORT_CACHE : LONG_CACHE, ogState(meta));
 		}
 	}
 
@@ -112,17 +140,21 @@ export async function respondOgImage(
 	const pending = await env.R2.get(pendingKey);
 	if (pending) {
 		const bytes = await pending.arrayBuffer();
+		// 印を導入する前の画像は背景の有無が分からないので、印なしのまま移す(描き直しの対象になる)
+		const meta: LiveMetadata = pending.customMetadata?.background
+			? liveMetadata(creator.did, hash, spec, '')
+			: { did: creator.did, hash };
 		platform.context.waitUntil(
-			putLive(env, liveKey, bytes, liveMetadata(creator.did, hash, ''), null).then(() => env.R2.delete(pendingKey))
+			putLive(env, liveKey, bytes, meta, null).then(() => env.R2.delete(pendingKey))
 		);
-		return pngResponse(bytes, LONG_CACHE);
+		return pngResponse(bytes, LONG_CACHE, ogState(meta));
 	}
 
 	const { png, degraded } = await renderFallback(env, url.origin, spec);
 	// 設定を読めず既定値で描いた画像は、本来の見た目ではないので残さない
-	if (creator.configReadFailed) return pngResponse(png as BodyInit, SHORT_CACHE);
-	platform.context.waitUntil(putLive(env, liveKey, png, liveMetadata(creator.did, hash, degraded), null));
-	return pngResponse(png as BodyInit, degraded ? SHORT_CACHE : LONG_CACHE);
+	if (creator.configReadFailed) return pngResponse(png as BodyInit, SHORT_CACHE, 'config-unavailable');
+	platform.context.waitUntil(putLive(env, liveKey, png, liveMetadata(creator.did, hash, spec, degraded), null));
+	return pngResponse(png as BodyInit, degraded ? SHORT_CACHE : LONG_CACHE, degraded || 'complete');
 }
 
 // 描画している間に本人のブラウザが保存した画像(PUT)を上書きしないよう、読んだ時点から変わっていないときだけ書く。
@@ -133,8 +165,8 @@ async function putLive(
 	data: ArrayBuffer | Uint8Array,
 	customMetadata: Record<string, string>,
 	previousEtag: string | null
-): Promise<void> {
-	await env.R2.put(key, data, {
+): Promise<R2Object | null> {
+	return env.R2.put(key, data, {
 		httpMetadata: { contentType: 'image/png' },
 		customMetadata,
 		onlyIf: previousEtag ? { etagMatches: previousEtag } : { etagDoesNotMatch: '*' }
@@ -173,19 +205,44 @@ async function revalidate(
 	const hash = await specHash(spec);
 	const meta = stored.customMetadata ?? {};
 	const upToDate = meta.did === creator.did && meta.hash === hash;
-	const retryImages = meta.degraded === 'missing-image' && Date.now() - stored.uploaded.getTime() > RETRY_IMAGES_MS;
-	if (upToDate && !retryImages) {
-		if (meta.degraded) return;
+	if (upToDate && !meta.degraded) {
 		// 確かめ終えた完成品だけ、この拠点で長くキャッシュする
 		const confirmed = await env.R2.get(key);
 		if (confirmed?.etag === stored.etag) {
-			await edgeCache.put(cacheKey, pngResponse(confirmed.body as unknown as ReadableStream, LONG_CACHE) as any);
+			await edgeCache.put(cacheKey, pngResponse(confirmed.body as unknown as ReadableStream, LONG_CACHE, ogState(meta)) as any);
 		}
 		return;
 	}
 
+	if (meta.degraded && Date.now() - Date.parse(meta.since ?? '') > DAY_MS) {
+		console.warn('[og] degraded image has been served for over a day', { key, degraded: meta.degraded, since: meta.since });
+	}
+
+	// 箱主が来なくても直るよう、完成品(背景つき)への描き直しをここでも試す。途中で打ち切られても
+	// 毎回やり直さないよう、先に日時を残す。それまでは今の画像を配信し続ける。
+	let etag = stored.etag;
+	let previous = meta;
+	const recentlyAttempted = Date.now() - Date.parse(meta.attempted ?? '') < ATTEMPT_INTERVAL_MS;
+	if ((spec.backgroundUrl !== null || meta.degraded) && !recentlyAttempted) {
+		const current = await env.R2.get(key);
+		// etag は内容のハッシュで、印だけの書き換えでは変わらない。別のアクセスが先に試していないかは日時で見る
+		if (current?.etag !== stored.etag || current.customMetadata?.attempted !== meta.attempted) return;
+		previous = { ...meta, attempted: new Date().toISOString() };
+		if (meta.degraded) previous.since ??= stored.uploaded.toISOString();
+		const marked = await putLive(env, key, await current.arrayBuffer(), previous, stored.etag);
+		if (!marked) return;
+		etag = marked.etag;
+		const { png, degraded } = await renderFallback(env, url.origin, spec, true);
+		if (!degraded || !upToDate) {
+			await putLive(env, key, png, liveMetadata(creator.did, hash, spec, degraded, previous), etag);
+			await edgeCache.delete(cacheKey);
+		}
+		return;
+	}
+	if (upToDate) return;
+
 	const { png, degraded } = await renderFallback(env, url.origin, spec);
-	await putLive(env, key, png, liveMetadata(creator.did, hash, degraded), stored.etag);
+	await putLive(env, key, png, liveMetadata(creator.did, hash, spec, degraded, previous), etag);
 	await edgeCache.delete(cacheKey);
 }
 
@@ -216,16 +273,22 @@ export async function storeOgImage(
 	if (!size) error(400, 'Invalid PNG');
 	if (size.width !== OG_WIDTH || size.height !== OG_HEIGHT) error(400, 'Invalid image size');
 
+	// 背景の抜けた画像や、古い背景で描いた画像を完成品として残さない。描画に使った背景の申告が無ければ受け付けない
+	if ((request.headers.get(OG_BACKGROUND_HEADER) ?? '') !== (spec.backgroundUrl ?? '')) {
+		error(422, 'Background does not match the current settings');
+	}
+
 	const hash = await specHash(spec);
+	const customMetadata = liveMetadata(creator.did, hash, spec, '');
 	// 未回答メッセージの画像を配信用キーに置くと第三者に見えてしまうので、公開されるまで別のキーで待たせる
 	const pendingKey = ogImageKey(creator.did, creator.ogVersion, hash, messageId);
 	if (isPublic) {
 		await env.R2.put(ogLiveKey(creator.handle, messageId), bytes, {
 			httpMetadata: { contentType: 'image/png' },
-			customMetadata: liveMetadata(creator.did, hash, '')
+			customMetadata
 		});
 	} else {
-		await env.R2.put(pendingKey, bytes, { httpMetadata: { contentType: 'image/png' } });
+		await env.R2.put(pendingKey, bytes, { httpMetadata: { contentType: 'image/png' }, customMetadata });
 	}
 
 	// 同じ箱/メッセージの古い画像を掃除する。箱の保存時は古い ogVersion の画像(メッセージ分も含む)もまとめて消す。
@@ -241,28 +304,73 @@ export async function storeOgImage(
 	return new Response(null, { status: 204 });
 }
 
-// 背景を設定しているのに、背景なしなどの仮の画像が配信されている箱/メッセージを返す。messageId が無いものは箱。
-// Workerでは背景を描けない(CPU上限)ため、箱主のブラウザがこれを受け取って描き直す。
+// og-live/ 以下の画像をメタデータつきで順に返す。
+async function* listLive(env: Env, prefix: string) {
+	let cursor: string | undefined;
+	do {
+		// include を付けないとメタデータが返らない(型定義の既定の版には無いのでキャストする)
+		const list = await env.R2.list({ prefix, cursor, include: ['customMetadata'] } as R2ListOptions);
+		yield list.objects;
+		cursor = list.truncated ? list.cursor : undefined;
+	} while (cursor);
+}
+
+// 背景を設定しているのに、仮の画像や背景の有無が分からない画像が配信されている箱/メッセージを返す。
+// messageId が無いものは箱。箱主のブラウザがこれを受け取って描き直す。
 // メッセージは1件ごとの内容の解決が重いので、保存時の印だけで判断する。
 export async function findDegradedOgImages(env: Env, { creator, spec }: ResolvedOgSpec): Promise<{ messageId?: string }[]> {
 	if (creator.configReadFailed || spec.backgroundUrl === null) return [];
 
-	const targets: { messageId?: string }[] = [];
+	const degraded: { messageId?: string }[] = [];
+	const unverified: { messageId?: string }[] = [];
 	// 箱は最初のアクセスで背景なしにならないよう、未保存や内容が変わった場合も対象にする
 	const box = (await env.R2.head(ogLiveKey(creator.handle)))?.customMetadata;
-	if (!box || box.degraded || box.did !== creator.did || box.hash !== (await specHash(spec))) targets.push({});
+	if (!box || ogState(box) !== 'complete' || box.did !== creator.did || box.hash !== (await specHash(spec))) degraded.push({});
 
-	const prefix = ogLivePrefix(creator.handle);
-	let cursor: string | undefined;
-	do {
-		// include を付けないとメタデータが返らない(型定義の既定の版には無いのでキャストする)
-		const list = await env.R2.list({ prefix: `${prefix}m/`, cursor, include: ['customMetadata'] } as R2ListOptions);
-		for (const object of list.objects) {
-			if (!object.customMetadata?.degraded) continue;
-			targets.push({ messageId: ogLiveMessageId(creator.handle, object.key) });
-			if (targets.length >= MAX_REPAIRS) return targets;
+	for await (const objects of listLive(env, `${ogLivePrefix(creator.handle)}m/`)) {
+		for (const { key, customMetadata = {} } of objects) {
+			if (ogState(customMetadata) === 'complete') continue;
+			(customMetadata.degraded ? degraded : unverified).push({ messageId: ogLiveMessageId(creator.handle, key) });
 		}
-		cursor = list.truncated ? list.cursor : undefined;
-	} while (cursor);
-	return targets;
+		if (degraded.length >= MAX_REPAIRS) break;
+	}
+	return [...degraded, ...unverified].slice(0, MAX_REPAIRS);
+}
+
+// この日数を過ぎても仮のままなら、箱主の描き直しも裏の描き直しも効いていない
+const STALE_MS = 3 * DAY_MS;
+// 無料プランの1リクエストあたりの外部呼び出し数(50)に収める。1回で最大1000件
+const MAX_HEALTH_PAGES = 40;
+
+export type OgHealth = {
+	total: number;
+	degraded: number;
+	stale: number;
+	unverified: number;
+	oldestSince: string | null;
+	truncated: boolean;
+};
+
+// 全ての箱の、仮の画像の件数。監視用なので、どの箱かは含めない。
+export async function collectOgHealth(env: Env): Promise<OgHealth> {
+	const health: OgHealth = { total: 0, degraded: 0, stale: 0, unverified: 0, oldestSince: null, truncated: false };
+	let pages = 0;
+	for await (const objects of listLive(env, OG_LIVE_ROOT)) {
+		if (++pages > MAX_HEALTH_PAGES) {
+			health.truncated = true;
+			break;
+		}
+		for (const { customMetadata = {}, uploaded } of objects) {
+			health.total++;
+			if (!customMetadata.degraded) {
+				if (ogState(customMetadata) === 'unverified') health.unverified++;
+				continue;
+			}
+			health.degraded++;
+			const since = customMetadata.since ?? uploaded.toISOString();
+			if (Date.now() - Date.parse(since) > STALE_MS) health.stale++;
+			if (!health.oldestSince || since < health.oldestSince) health.oldestSince = since;
+		}
+	}
+	return health;
 }

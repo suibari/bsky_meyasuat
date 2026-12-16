@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { t } from 'svelte-i18n';
 	import { nagiShareUrl, otherShareUrls } from '$lib/utils/share.js';
+	import { isDegradedOgState, OG_STATE_HEADER } from '$lib/og/state.js';
 	import Spinner from '$lib/components/Spinner.svelte';
 
 	let {
@@ -37,6 +38,8 @@
 	let postResult = $state<{ postUrl?: string } | null>(null);
 	let postError = $state(false);
 	let imageSrc = $state<string | null>(null);
+	// サーバーの仮の画像(背景なし等)を使っているか。投稿したカードは後から直らないので、その場で知らせる
+	let imageDegraded = $state(false);
 	let ogImage: Promise<Blob> | null = null;
 
 	// 開いたときにOGP画像をブラウザで生成してR2へ保存する。これでX等のクローラーが
@@ -45,27 +48,38 @@
 	async function loadOgImage(): Promise<Blob> {
 		try {
 			const { publishOgImage } = await import('$lib/client/og.js');
-			return await publishOgImage(handle, messageId);
+			const blob = await publishOgImage(handle, messageId);
+			imageDegraded = false;
+			return blob;
 		} catch (e) {
 			console.error('Failed to publish OGP image', e);
 			const res = await fetch(ogImageUrl);
 			if (!res.ok) throw new Error('Failed to fetch OGP image');
+			imageDegraded = isDegradedOgState(res.headers.get(OG_STATE_HEADER));
 			return await res.blob();
 		}
 	}
 
-	onMount(() => {
-		let objectUrl: string | null = null;
+	let objectUrl: string | null = null;
+	let closed = false;
+
+	async function showOgImage() {
 		ogImage = loadOgImage();
-		ogImage
-			.then((blob) => {
-				objectUrl = URL.createObjectURL(blob);
-				imageSrc = objectUrl;
-			})
-			.catch(() => {
-				imageSrc = ogImageUrl;
-			});
+		try {
+			const blob = await ogImage;
+			if (closed) return;
+			if (objectUrl) URL.revokeObjectURL(objectUrl);
+			objectUrl = URL.createObjectURL(blob);
+			imageSrc = objectUrl;
+		} catch {
+			imageSrc = ogImageUrl;
+		}
+	}
+
+	onMount(() => {
+		void showOgImage();
 		return () => {
+			closed = true;
 			if (objectUrl) URL.revokeObjectURL(objectUrl);
 		};
 	});
@@ -128,6 +142,15 @@
 				/>
 			{/if}
 		</div>
+
+		{#if imageDegraded}
+			<div role="status" class="-mt-3 mb-4 flex items-center gap-3 text-xs text-amber-300">
+				<p class="flex-1">{$t('dashboard.share_image_degraded')}</p>
+				<button onclick={showOgImage} class="shrink-0 underline underline-offset-2 hover:text-amber-200">
+					{$t('dashboard.og_retry')}
+				</button>
+			</div>
+		{/if}
 
 		<div class="mb-4">
 			<textarea

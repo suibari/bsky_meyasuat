@@ -54,8 +54,10 @@ export async function getTotalR2Bytes(
 
 // 公開中のOGP画像の保存先。DBやPDSに問い合わせず、URLのハンドルとメッセージIDだけで引ける。
 // 中身が今の内容と合っているかは、保存時に付けたメタデータで配信後に確かめる(ogImage.ts)。
+export const OG_LIVE_ROOT = 'og-live/';
+
 export function ogLivePrefix(handle: string): string {
-	return `og-live/${encodeURIComponent(handle)}/`;
+	return `${OG_LIVE_ROOT}${encodeURIComponent(handle)}/`;
 }
 
 export function ogLiveKey(handle: string, messageId?: string): string {
