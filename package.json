@@ -40,9 +40,8 @@
 		"@atproto/space": "^0.1.0",
 		"@fontsource/inter": "^5.2.8",
 		"@fontsource/noto-sans-jp": "^5.2.9",
-		"@resvg/resvg-wasm": "^2.6.2",
+		"@takumi-rs/wasm": "2.23.2",
 		"aws4fetch": "^1.0.20",
-		"satori": "^0.26.0",
 		"svelte-easy-crop": "^5.0.1",
 		"svelte-i18n": "^4.0.1",
 		"svelte-turnstile": "^0.11.0"
