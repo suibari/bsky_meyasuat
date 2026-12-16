@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { t } from 'svelte-i18n';
+	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import { Turnstile } from 'svelte-turnstile';
 	import AnsweredQAList from '$lib/components/AnsweredQAList.svelte';
@@ -21,6 +22,25 @@
 	let success = $state(false);
 	let errorMsg = $state('');
 	let shareHandle = $state(data.creator.requireNamedEnabled ? true : (data.user?.shareHandleEnabled ?? false));
+
+	// 箱主の設定を読めない間は「記名のみ」の箱かどうか分からないため、匿名の質問は送れない(サーバーも断る)。
+	// ページを開いた後に読めなくなった場合は、送信を断られた時点で分かる
+	let anonymousRefused = $state(false);
+	let recheckingSettings = $state(false);
+	const anonymousUnavailable = $derived(
+		(data.creator.configReadFailed || anonymousRefused) && !(shareHandle && data.user)
+	);
+
+	async function recheckSettings() {
+		recheckingSettings = true;
+		try {
+			await invalidateAll();
+			anonymousRefused = false;
+			if (data.creator.requireNamedEnabled) shareHandle = true;
+		} finally {
+			recheckingSettings = false;
+		}
+	}
 
 	// 記名の送り先(docs/atproto-spaces.md 3.2)
 	// space: 箱主の受信箱 space へ非公開で / needs-scope: 箱主は space を持つが、送信者に追加の許可が無い /
@@ -128,10 +148,10 @@
 		const user = data.user;
 		if (!user) return;
 		try {
-			const { putConfigRecord } = await import('$lib/client/oauthClient.js');
-			await putConfigRecord(data.appUrl, user.did, {
+			const { restoreAgent } = await import('$lib/client/oauthClient.js');
+			const { writeConfigRecord } = await import('$lib/client/configRecord.js');
+			await writeConfigRecord(await restoreAgent(data.appUrl, user.did), user.did, { shareHandleEnabled: shareHandle }, {
 				notifyEnabled: user.notifyEnabled,
-				shareHandleEnabled: shareHandle,
 				requireNamedEnabled: user.requireNamedEnabled,
 				boxName: user.boxName
 			});
@@ -273,6 +293,7 @@
 			if (res.status === 507) { errorMsg = $t('submit.error.storage_limit'); return; }
 			if (!res.ok) {
 				const reason = await res.json().catch(() => null) as { message?: string } | null;
+				if (reason?.message === 'Box settings unavailable') { anonymousRefused = true; return; }
 				errorMsg =
 					reason?.message === 'Message too long' ? $t('submit.error.too_long') :
 					reason?.message === 'Content flagged by moderation' ? $t('submit.error.moderation') :
@@ -349,7 +370,7 @@
 				<textarea
 					id="body"
 					bind:value={body}
-					placeholder={data.creator.requireNamedEnabled ? $t('submit.body_placeholder_named_required') : $t('submit.body_placeholder')}
+					placeholder={anonymousUnavailable ? $t('submit.anonymous_unavailable') : data.creator.requireNamedEnabled ? $t('submit.body_placeholder_named_required') : $t('submit.body_placeholder')}
 					rows="5"
 					class="w-full px-3 py-2 rounded-lg border border-slate-700 bg-slate-800 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 resize-y"
 				></textarea>
@@ -443,9 +464,24 @@
 				</div>
 			{/if}
 
+			{#if anonymousUnavailable}
+				<div id="anonymous-unavailable" role="status" class="mb-4 rounded-lg border border-amber-800 bg-amber-950 px-3 py-3 text-sm text-amber-200">
+					<p>{$t('submit.anonymous_unavailable')}</p>
+					<button
+						type="button"
+						onclick={recheckSettings}
+						disabled={recheckingSettings}
+						class="mt-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-700 text-white px-3 py-1.5 rounded-lg transition-colors"
+					>
+						{$t('submit.recheck_settings')}
+					</button>
+				</div>
+			{/if}
+
 			<button
 				onclick={submit}
-				disabled={submitting || (data.turnstileEnabled && !turnstileToken) || (data.creator.requireNamedEnabled && !data.user) || (shareHandle && !!data.user && (namedRoute === 'checking' || namedRoute === 'unavailable'))}
+				aria-describedby={anonymousUnavailable ? 'anonymous-unavailable' : undefined}
+				disabled={submitting || anonymousUnavailable || (data.turnstileEnabled && !turnstileToken) || (data.creator.requireNamedEnabled && !data.user) || (shareHandle && !!data.user && (namedRoute === 'checking' || namedRoute === 'unavailable'))}
 				class="w-full bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white font-medium py-2.5 rounded-lg transition-colors text-sm"
 			>
 				{submitting ? $t('submit.sending') : $t('submit.button')}

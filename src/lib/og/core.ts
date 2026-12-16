@@ -48,6 +48,13 @@ function truncateText(text: string, maxLength: number, ellipsis = '...'): string
 	return text.length > maxLength ? `${text.slice(0, maxLength)}${ellipsis}` : text;
 }
 
+// 描ける画像(PNG/JPEG/GIF/WebP)ならそのまま、それ以外は null を返す。
+// takumi は読めない形式や空のデータを渡されても、エラーにせず黙ってその画像を抜いて描くため、渡す前に確かめる。
+export function drawableImage(bytes: Uint8Array): Uint8Array | null {
+	const head = String.fromCharCode(...bytes.subarray(0, 12));
+	return /^(\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8|RIFF[^]{4}WEBP)/.test(head) ? bytes : null;
+}
+
 export async function fetchImageBytes(url: string, timeoutMs = 1200): Promise<Uint8Array | null> {
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -58,7 +65,7 @@ export async function fetchImageBytes(url: string, timeoutMs = 1200): Promise<Ui
 		const fetchUrl = url.includes('cdn.bsky.app') && !url.endsWith('@jpeg') ? `${url}@jpeg` : url;
 		const res = await fetch(fetchUrl, { signal: controller.signal });
 		if (!res.ok) return null;
-		return new Uint8Array(await res.arrayBuffer());
+		return drawableImage(new Uint8Array(await res.arrayBuffer()));
 	} catch {
 		return null;
 	} finally {

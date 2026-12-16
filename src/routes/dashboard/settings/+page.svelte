@@ -14,6 +14,7 @@
 	import { deleteAllRecordsInCollection } from '$lib/client/oauthClient.js';
 	import { DEFAULT_OG_THEME_ID } from '$lib/theme.js';
 	import type { OgSpec } from '$lib/og/core.js';
+	import type { ConfigRecordFields } from '$lib/client/configRecord.js';
 
 	let { data }: { data: PageData } = $props();
 
@@ -49,24 +50,18 @@
 		return data.backgroundImageUrl;
 	}
 
-	// 設定変更を自分のPDSへ反映する。設定の正データは config/self。
-	async function syncConfigToPds(overrides: Partial<{
-		notifyEnabled: boolean;
-		shareHandleEnabled: boolean;
-		requireNamedEnabled: boolean;
-		boxName: string | null;
-		colorTheme: string | null;
-		backgroundImage: unknown;
-		inbox: 'space' | null;
-	}>) {
+	// 設定変更を自分のPDSへ反映する。設定の正データは config/self。変えた項目だけを渡す。
+	async function syncConfigToPds(changes: Partial<ConfigRecordFields>) {
 		try {
-			const { putConfigRecord } = await import('$lib/client/oauthClient.js');
-			await putConfigRecord(data.appUrl, data.user.did, {
+			// 読めなかった設定は既定値で表示されている。そのまま保存すると本来の設定を消してしまう
+			if (data.user.configReadFailed) throw new Error('Current config could not be loaded');
+			const { restoreAgent } = await import('$lib/client/oauthClient.js');
+			const { writeConfigRecord } = await import('$lib/client/configRecord.js');
+			await writeConfigRecord(await restoreAgent(data.appUrl, data.user.did), data.user.did, changes, {
 				notifyEnabled: lastSavedNotifyEnabled,
 				shareHandleEnabled: data.user.shareHandleEnabled,
 				requireNamedEnabled: lastSavedRequireNamedEnabled,
-				boxName: lastSavedBoxName,
-				...overrides
+				boxName: lastSavedBoxName
 			});
 		} catch (e) {
 			console.error('Failed to sync config to PDS', e);

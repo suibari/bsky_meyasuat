@@ -37,6 +37,15 @@ const BG = {
 	display_name: 'E2E背景つき'
 };
 
+// 設定の読み取りを途中で失敗させられる箱
+const FLAKY = {
+	...USER,
+	did: 'did:plc:e2emeyasuatflakyuser0000',
+	handle: 'e2e-flaky.test',
+	display_name: 'E2E設定切替'
+};
+let flakyConfigFails = false;
+
 function json(res, status, body, headers = {}) {
 	res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
 	res.end(JSON.stringify(body));
@@ -62,7 +71,7 @@ createServer((req, res) => {
 			: []);
 	}
 	if (req.method === 'GET' && table === 'users') {
-		const hit = [USER, OTHER, BG].find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
+		const hit = [USER, OTHER, BG, FLAKY].find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
 		return json(res, 200, hit ? [hit] : []);
 	}
 	// e2e-message で始まるIDのメッセージは、テストユーザー宛ての匿名(R2画像なし)メッセージとして返す。
@@ -109,6 +118,13 @@ createServer((req, res) => {
 			value: { colorTheme: 'sky', backgroundImage: { $type: 'blob', ref: { $link: 'bafkreie2ebackground' }, mimeType: 'image/jpeg', size: 1 } }
 		});
 	}
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('repo') === FLAKY.did && !flakyConfigFails) {
+		return json(res, 200, {
+			uri: `at://${FLAKY.did}/com.suibari.meyasuat.config/self`,
+			cid: 'bafye2econfig',
+			value: { requireNamedEnabled: false, notifyEnabled: false }
+		});
+	}
 	// 箱主の公開 config の読み取りは常に失敗させる(PDS・AppView の一時的な障害を模す)。
 	// サーバーは inbox 等を既定値に落とすが、箱主本人はダッシュボードへ送られなければならない(issue #4)
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('collection') === 'com.suibari.meyasuat.config') {
@@ -143,6 +159,16 @@ createServer((req, res) => {
 		return json(res, 200, [], { 'Content-Range': '*/0' });
 	}
 	if (req.method === 'GET') return json(res, 200, []);
+	if (req.method === 'POST' && table === 'test/config-failure') {
+		flakyConfigFails = q.get('on') === '1';
+		return json(res, 200, {});
+	}
+	if (req.method === 'POST' && table === 'messages') {
+		let body = '';
+		req.on('data', (chunk) => (body += chunk));
+		req.on('end', () => json(res, 201, [{ is_read: false, created_at: new Date().toISOString(), ...JSON.parse(body) }]));
+		return;
+	}
 	// 書き込み系は受け付けるだけ
 	req.resume();
 	req.on('end', () => json(res, 201, []));

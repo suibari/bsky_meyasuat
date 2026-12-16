@@ -38,6 +38,32 @@ async function publishInBrowser(page: Page, messageId?: string): Promise<{ hash:
 	);
 }
 
+// 赤一色の画像。背景に使うと、OGP画像の隅が白い膜越しの赤([255, 173, 173] 付近)になる
+async function redPng(page: Page): Promise<Buffer> {
+	const base64 = await page.evaluate(() => {
+		const canvas = document.createElement('canvas');
+		[canvas.width, canvas.height] = [1200, 630];
+		const ctx = canvas.getContext('2d')!;
+		ctx.fillStyle = 'red';
+		ctx.fillRect(0, 0, 1200, 630);
+		return canvas.toDataURL('image/png').split(',')[1];
+	});
+	return Buffer.from(base64, 'base64');
+}
+
+// 画像の左上の隅の色から、背景が入っているかを見る
+async function cornerColor(page: Page, src: string): Promise<'white' | 'red' | string> {
+	const [r, g, b] = await page.evaluate(async (src) => {
+		const bitmap = await createImageBitmap(await (await fetch(src)).blob());
+		const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+		ctx.drawImage(bitmap, 0, 0);
+		return [...ctx.getImageData(10, 10, 1, 1).data];
+	}, src);
+	if (r === 255 && g === 255 && b === 255) return 'white';
+	if (r > 245 && Math.abs(g - 173) < 12 && Math.abs(b - 173) < 12) return 'red';
+	return `rgb(${r}, ${g}, ${b})`;
+}
+
 test.describe('OGP設定プレビュー(ブラウザ描画)', () => {
 	test('サーバーに描画させずにbox/messageを表示し、背景を選ぶと描き直す', async ({ page }) => {
 		await login(page);
@@ -53,13 +79,20 @@ test.describe('OGP設定プレビュー(ブラウザ描画)', () => {
 		await expect.poll(naturalWidths).toEqual([1200, 1200]);
 		const before = await previews.evaluateAll((imgs) => imgs.map((img) => (img as HTMLImageElement).src));
 
-		await page.locator('input[type="file"]').setInputFiles('static/ogp.png');
+		await page.locator('input[type="file"]').setInputFiles({
+			name: 'background.png',
+			mimeType: 'image/png',
+			buffer: await redPng(page)
+		});
 		await page.getByRole('button', { name: 'この範囲で決定' }).click();
 		// アップローダーのプレビュー(1200x630にクロップ済みの背景)＋描き直されたOGPプレビュー2枚
 		const ogPreviewSrcs = async () =>
 			(await previews.evaluateAll((imgs) => imgs.map((img) => (img as HTMLImageElement).src))).slice(1);
 		await expect.poll(async () => (await ogPreviewSrcs()).some((src) => before.includes(src))).toBe(false);
 		await expect.poll(naturalWidths).toEqual([1200, 1200, 1200]);
+		// 選んだ背景がプレビューの画像に入っている
+		for (const src of before) expect(await cornerColor(page, src)).toBe('white');
+		for (const src of await ogPreviewSrcs()) expect(await cornerColor(page, src)).toBe('red');
 
 		// 描画はブラウザで完結し、OGP関連のAPI(旧 /api/og/preview を含む)は一切呼ばれない
 		expect(ogRequests).toEqual([]);
@@ -193,59 +226,69 @@ test.describe('背景つきの箱', () => {
 	// 同じ箱の画像を書き換え合うので直列にする
 	test.describe.configure({ mode: 'serial' });
 
-	// 背景画像の取得(Bluesky CDN の中継)だけ手元の画像に差し替える
-	async function mockBackground(page: Page, status = 200) {
+	// 背景画像の取得(Bluesky CDN の中継)だけ差し替える
+	async function mockBackground(page: Page, background: Buffer | null) {
+		await page.unroute('**/api/og/image-proxy?*');
 		await page.route('**/api/og/image-proxy?*', (route) =>
-			status === 200 ? route.fulfill({ path: 'static/ogp.png', contentType: 'image/png' }) : route.fulfill({ status })
+			background ? route.fulfill({ body: background, contentType: 'image/png' }) : route.fulfill({ status: 502 })
 		);
 	}
-	const getImage = async (page: Page, path: string) =>
-		(await page.request.get(`/api/og${path}?v=${uniqueVersion()}`)).body();
+	const served = (path: string) => `/api/og${path}?v=${uniqueVersion()}`;
+	const answerPath = () => `/u/${BG_HANDLE}/m/e2e-message-answered-bg-${uniqueVersion()}`;
+	const degraded = async (page: Page) => (await (await page.request.get('/api/og/degraded')).json()).targets;
 
-	test('Workerが描いた背景なしの画像を、箱主がダッシュボードを開いたときに背景つきへ差し替える', async ({ page }, testInfo) => {
+	test('Workerが描いた背景なしの画像を、箱主がダッシュボードを開いたときに背景つきへ差し替える', async ({ page }) => {
 		await login(page, BG_SESSION_ID);
-		const messagePath = `/u/${BG_HANDLE}/m/e2e-message-answered-bg-${uniqueVersion()}`;
-		const before = await getImage(page, messagePath);
-		const degraded = async () => (await (await page.request.get('/api/og/degraded')).json()).targets;
-		const messageId = messagePath.split('/').pop();
-		await expect.poll(degraded).toContainEqual({ messageId });
+		await page.goto('/terms');
+		const messagePath = answerPath();
+		const first = await page.request.get(served(messagePath));
+		expect(first.headers()['x-og-state']).toBe('no-background');
+		expect(await cornerColor(page, served(messagePath))).toBe('white');
+		await expect.poll(() => degraded(page)).toContainEqual({ messageId: messagePath.split('/').pop() });
 
-		await mockBackground(page);
+		await mockBackground(page, await redPng(page));
 		await page.goto('/dashboard');
-		await expect.poll(degraded, { timeout: 30_000 }).toEqual([]);
-		const after = await getImage(page, messagePath);
-		expect(sha256(after)).not.toBe(sha256(before));
-		// ブラウザで描いた背景つきの画像そのものが配信されている
-		expect(sha256(after)).toBe(
-			await page.evaluate(
-				async ([handle, id]) => {
-					const modulePath = '/src/lib/client/og.ts';
-					const mod: typeof import('../../src/lib/client/og') = await import(/* @vite-ignore */ modulePath);
-					const spec = await (await fetch(`/api/og/spec/u/${handle}/m/${id}`)).json();
-					if (!spec.backgroundUrl) throw new Error('background is not set');
-					const digest = await crypto.subtle.digest('SHA-256', await (await mod.renderOgBlob(spec)).arrayBuffer());
-					return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-				},
-				[BG_HANDLE, messageId!]
-			)
-		);
-		await testInfo.attach('before.png', { body: before, contentType: 'image/png' });
-		await testInfo.attach('after.png', { body: after, contentType: 'image/png' });
+		await expect.poll(() => degraded(page), { timeout: 30_000 }).toEqual([]);
+		expect((await page.request.get(served(messagePath))).headers()['x-og-state']).toBe('complete');
+		for (const path of [messagePath, `/u/${BG_HANDLE}`]) expect(await cornerColor(page, served(path))).toBe('red');
+		await expect(page.getByText('一部のリンクカードの画像に背景を入れられませんでした')).toHaveCount(0);
 	});
 
-	test('背景を取れなかったときは、背景の抜けた画像を保存しない', async ({ page }) => {
-		await login(page, BG_SESSION_ID);
-		await mockBackground(page, 502);
-		await page.goto('/dashboard/settings');
-		const puts: string[] = [];
-		page.on('request', (req) => req.method() === 'PUT' && puts.push(req.url()));
-		const error = await page.evaluate(async (handle) => {
-			const modulePath = '/src/lib/client/og.ts';
-			const mod: typeof import('../../src/lib/client/og') = await import(/* @vite-ignore */ modulePath);
-			return mod.publishOgImage(handle).then(() => null, (e: Error) => e.message);
-		}, BG_HANDLE);
-		expect(error).toBe('Failed to load OGP background');
-		expect(puts).toEqual([]);
+	for (const [label, failed] of [
+		['取得に失敗した', null],
+		['画像でないデータが返った', Buffer.from('<!doctype html>')]
+	] as const) {
+		test(`背景を取れなかったとき(${label})は保存せず、ダッシュボードとシェア画面で知らせ、やり直せば直る`, async ({ page }) => {
+			await login(page, BG_SESSION_ID);
+			const messagePath = answerPath();
+			await page.request.get(served(messagePath));
+			await expect.poll(() => degraded(page)).not.toEqual([]);
+
+			await mockBackground(page, failed);
+			const puts: string[] = [];
+			page.on('request', (req) => req.method() === 'PUT' && puts.push(req.url()));
+			await page.goto('/dashboard');
+			const dashboardNotice = page.getByText('一部のリンクカードの画像に背景を入れられませんでした');
+			await expect(dashboardNotice).toBeVisible({ timeout: 30_000 });
+
+			await page.goto(messagePath);
+			await openShare(page, 'シェアする');
+			const shareNotice = page.getByText('背景の入っていない画像になっています');
+			await expect(shareNotice).toBeVisible();
+			expect(puts).toEqual([]);
+
+			await mockBackground(page, await redPng(page));
+			await page.getByRole('dialog').getByRole('button', { name: 'もう一度試す' }).click();
+			await expect(shareNotice).toHaveCount(0);
+			expect(await cornerColor(page, served(messagePath))).toBe('red');
+		});
+	}
+
+	test('集計は誰でも読めるが件数だけを返し、クエリつきは断る', async ({ request }) => {
+		const res = await request.get('/api/og/health');
+		expect(res.status()).toBe(200);
+		expect(Object.keys(await res.json()).sort()).toEqual(['degraded', 'oldestSince', 'stale', 'total', 'truncated', 'unverified']);
+		expect((await request.get('/api/og/health?x=1')).status()).toBe(400);
 	});
 
 	test('描き直しの一覧はログイン必須', async ({ request }) => {

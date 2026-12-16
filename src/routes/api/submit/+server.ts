@@ -95,12 +95,16 @@ export const POST: RequestHandler = async ({ request, platform, url, locals }) =
 	if (senderDid && senderDid !== locals.user?.did) error(401, 'Sign-in required');
 	if (imageFiles.length > 4) error(400, 'Too many images');
 
-	// Turnstile 検証と IP レートリミット
-	const ipHash = await checkTurnstileAndRateLimit(request, url, env, turnstileToken, creatorDid);
-
 	// 募集者存在確認
 	const creator = await getUserByDid(env, creatorDid);
 	if (!creator) error(404, 'Creator not found');
+	// 設定を読めない間は「記名のみ」の箱かどうか分からないので、匿名の質問は断る。
+	// 送信者が同じ画面から送り直せるよう、使い切りの Turnstile トークンを検証する前に判定する
+	if (creator.configReadFailed && !senderDid) error(503, 'Box settings unavailable');
+
+	// Turnstile 検証と IP レートリミット
+	const ipHash = await checkTurnstileAndRateLimit(request, url, env, turnstileToken, creatorDid);
+
 	if (creator.requireNamedEnabled && !senderDid) error(401, 'Sign-in required');
 
 	const preparedImages: Array<{ buf: ArrayBuffer; contentType: string; ext: string }> = [];

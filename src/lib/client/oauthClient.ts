@@ -129,17 +129,6 @@ export function parseAtUri(uri: string): ParsedAtUri | null {
 	return { repo, collection, rkey };
 }
 
-export type ConfigRecordFields = {
-	notifyEnabled: boolean;
-	shareHandleEnabled: boolean;
-	requireNamedEnabled: boolean;
-	boxName: string | null;
-	colorTheme?: string | null;
-	backgroundImage?: unknown;
-	// undefined なら既存レコードの値を引き継ぐ。null で非公開の受信箱をやめる
-	inbox?: 'space' | null;
-};
-
 export type PdsImage = {
 	image: unknown;
 	alt: string;
@@ -221,50 +210,6 @@ export async function postShareToBluesky(
 	const parsed = parseAtUri(created.uri);
 	const postUrl = parsed ? `https://bsky.app/profile/${did}/post/${parsed.rkey}` : undefined;
 	return { uri: created.uri, cid: created.cid, postUrl };
-}
-
-// 設定を自分のPDSへ反映する。config/self は1レコードにフィールドを全部含むため、
-// 呼び出し側は変更前の値も含めた完全な設定一式を渡す必要がある。
-// createdAt は既存レコードがあればそれを引き継ぎ、無ければ新規作成として現在時刻を刻む。
-// colorTheme/backgroundImage は省略時(undefined)のみ既存レコードの値を引き継ぐ
-// (null を渡すと明示的にクリアされる) — 片方だけ変更した保存で他方が消えないようにするため。
-export async function putConfigRecord(appUrl: string, did: string, config: ConfigRecordFields): Promise<void> {
-	const agent = await restoreAgent(appUrl, did);
-
-	let createdAt = new Date().toISOString();
-	let existingValue: Record<string, unknown> | undefined;
-	try {
-		const existing = await agent.com.atproto.repo.getRecord({
-			repo: did,
-			collection: 'com.suibari.meyasuat.config',
-			rkey: 'self'
-		});
-		existingValue = existing.data.value as Record<string, unknown>;
-		if (typeof existingValue?.createdAt === 'string') createdAt = existingValue.createdAt;
-	} catch {
-		// レコード未作成（初回書き込み）。新規作成として扱う。
-	}
-
-	const colorTheme = config.colorTheme !== undefined ? config.colorTheme : (existingValue?.colorTheme as string | undefined) ?? null;
-	const backgroundImage = config.backgroundImage !== undefined ? config.backgroundImage : existingValue?.backgroundImage ?? null;
-	const inbox = config.inbox !== undefined ? config.inbox : existingValue?.inbox === 'space' ? 'space' : null;
-
-	await agent.com.atproto.repo.putRecord({
-		repo: did,
-		collection: 'com.suibari.meyasuat.config',
-		rkey: 'self',
-		record: {
-			$type: 'com.suibari.meyasuat.config',
-			notifyEnabled: config.notifyEnabled,
-			shareHandleEnabled: config.shareHandleEnabled,
-			requireNamedEnabled: config.requireNamedEnabled,
-			...(config.boxName ? { boxName: config.boxName } : {}),
-			...(colorTheme ? { colorTheme } : {}),
-			...(backgroundImage ? { backgroundImage } : {}),
-			...(inbox ? { inbox } : {}),
-			createdAt
-		}
-	});
 }
 
 export async function deleteRecordOnPds(appUrl: string, did: string, uri: string): Promise<void> {
