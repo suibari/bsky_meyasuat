@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { E2E_PORT, OTHER_SESSION_ID, USER_HANDLE, sessionCookieValue } from './fixtures';
+import { BG_HANDLE, BG_SESSION_ID, E2E_PORT, OTHER_SESSION_ID, USER_HANDLE, sessionCookieValue } from './fixtures';
 
 function pngSize(body: Uint8Array): { width: number; height: number } {
 	const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
@@ -186,6 +186,70 @@ test.describe('OGP画像の事前生成とR2配信', () => {
 		expect(await spec.json()).toMatchObject({ kind: 'box', handle: USER_HANDLE, backgroundUrl: null });
 		const outside = await page.request.get(`/api/og/image-proxy?url=${encodeURIComponent('https://example.com/a.png')}`);
 		expect(outside.status()).toBe(400);
+	});
+});
+
+test.describe('背景つきの箱', () => {
+	// 同じ箱の画像を書き換え合うので直列にする
+	test.describe.configure({ mode: 'serial' });
+
+	// 背景画像の取得(Bluesky CDN の中継)だけ手元の画像に差し替える
+	async function mockBackground(page: Page, status = 200) {
+		await page.route('**/api/og/image-proxy?*', (route) =>
+			status === 200 ? route.fulfill({ path: 'static/ogp.png', contentType: 'image/png' }) : route.fulfill({ status })
+		);
+	}
+	const getImage = async (page: Page, path: string) =>
+		(await page.request.get(`/api/og${path}?v=${uniqueVersion()}`)).body();
+
+	test('Workerが描いた背景なしの画像を、箱主がダッシュボードを開いたときに背景つきへ差し替える', async ({ page }, testInfo) => {
+		await login(page, BG_SESSION_ID);
+		const messagePath = `/u/${BG_HANDLE}/m/e2e-message-answered-bg-${uniqueVersion()}`;
+		const before = await getImage(page, messagePath);
+		const degraded = async () => (await (await page.request.get('/api/og/degraded')).json()).targets;
+		const messageId = messagePath.split('/').pop();
+		await expect.poll(degraded).toContainEqual({ messageId });
+
+		await mockBackground(page);
+		await page.goto('/dashboard');
+		await expect.poll(degraded, { timeout: 30_000 }).toEqual([]);
+		const after = await getImage(page, messagePath);
+		expect(sha256(after)).not.toBe(sha256(before));
+		// ブラウザで描いた背景つきの画像そのものが配信されている
+		expect(sha256(after)).toBe(
+			await page.evaluate(
+				async ([handle, id]) => {
+					const modulePath = '/src/lib/client/og.ts';
+					const mod: typeof import('../../src/lib/client/og') = await import(/* @vite-ignore */ modulePath);
+					const spec = await (await fetch(`/api/og/spec/u/${handle}/m/${id}`)).json();
+					if (!spec.backgroundUrl) throw new Error('background is not set');
+					const digest = await crypto.subtle.digest('SHA-256', await (await mod.renderOgBlob(spec)).arrayBuffer());
+					return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+				},
+				[BG_HANDLE, messageId!]
+			)
+		);
+		await testInfo.attach('before.png', { body: before, contentType: 'image/png' });
+		await testInfo.attach('after.png', { body: after, contentType: 'image/png' });
+	});
+
+	test('背景を取れなかったときは、背景の抜けた画像を保存しない', async ({ page }) => {
+		await login(page, BG_SESSION_ID);
+		await mockBackground(page, 502);
+		await page.goto('/dashboard/settings');
+		const puts: string[] = [];
+		page.on('request', (req) => req.method() === 'PUT' && puts.push(req.url()));
+		const error = await page.evaluate(async (handle) => {
+			const modulePath = '/src/lib/client/og.ts';
+			const mod: typeof import('../../src/lib/client/og') = await import(/* @vite-ignore */ modulePath);
+			return mod.publishOgImage(handle).then(() => null, (e: Error) => e.message);
+		}, BG_HANDLE);
+		expect(error).toBe('Failed to load OGP background');
+		expect(puts).toEqual([]);
+	});
+
+	test('描き直しの一覧はログイン必須', async ({ request }) => {
+		expect((await request.get('/api/og/degraded')).status()).toBe(401);
 	});
 });
 

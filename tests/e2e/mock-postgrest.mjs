@@ -28,6 +28,15 @@ const OTHER = {
 	display_name: 'E2E別アカウント'
 };
 
+// 箱に背景画像を設定しているアカウント
+const BG_SESSION_ID = 'e2e-session-bg';
+const BG = {
+	...USER,
+	did: 'did:plc:e2emeyasuatbguser0000000',
+	handle: 'e2e-bg.test',
+	display_name: 'E2E背景つき'
+};
+
 function json(res, status, body, headers = {}) {
 	res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
 	res.end(JSON.stringify(body));
@@ -41,7 +50,7 @@ createServer((req, res) => {
 	if (req.method === 'GET' && table === 'sessions') {
 		const now = Date.now();
 		const sessionId = q.get('session_id')?.replace(/^eq\./, '');
-		const userDid = sessionId === SESSION_ID ? USER.did : sessionId === OTHER_SESSION_ID ? OTHER.did : null;
+		const userDid = sessionId === SESSION_ID ? USER.did : sessionId === OTHER_SESSION_ID ? OTHER.did : sessionId === BG_SESSION_ID ? BG.did : null;
 		return json(res, 200, userDid
 			? [{
 				session_id: sessionId,
@@ -53,12 +62,13 @@ createServer((req, res) => {
 			: []);
 	}
 	if (req.method === 'GET' && table === 'users') {
-		const hit = [USER, OTHER].find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
+		const hit = [USER, OTHER, BG].find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
 		return json(res, 200, hit ? [hit] : []);
 	}
 	// e2e-message で始まるIDのメッセージは、テストユーザー宛ての匿名(R2画像なし)メッセージとして返す。
 	// IDを毎回変えればR2に保存済みのOGP画像が無い状態から試せる。
 	// e2e-message-answered で始まるIDは回答済み(回答レコードは下の getRecord が返す)。
+	// e2e-message-answered-bg で始まるIDは、背景を設定しているアカウント宛て。
 	if (req.method === 'GET' && table === 'messages') {
 		// 未読・既読タブの一覧。未回答の匿名質問を1件ずつ返す
 		if (q.get('creator_did') === `eq.${USER.did}` && q.get('answer_record_uri') === 'is.null') {
@@ -76,21 +86,29 @@ createServer((req, res) => {
 			}]);
 		}
 		const id = q.get('id')?.replace(/^eq\./, '');
+		const creatorDid = id?.startsWith('e2e-message-answered-bg') ? BG.did : USER.did;
 		return json(res, 200, id?.startsWith('e2e-message')
 			? [{
 				id,
-				creator_did: USER.did,
+				creator_did: creatorDid,
 				body: 'E2Eテスト用の質問です',
 				image_keys: [],
 				is_read: false,
 				created_at: '2026-01-01T00:00:00.000Z',
 				question_record_uri: null,
-				answer_record_uri: id.startsWith('e2e-message-answered') ? `at://${USER.did}/com.suibari.meyasuat.answer/${id}` : null,
+				answer_record_uri: id.startsWith('e2e-message-answered') ? `at://${creatorDid}/com.suibari.meyasuat.answer/${id}` : null,
 				answered_at: id.startsWith('e2e-message-answered') ? '2026-01-02T00:00:00.000Z' : null
 			}]
 			: []);
 	}
 	// ATPROTO_SERVICE_URL もこのモックに向けている。テストユーザーの PDS には回答レコードが無いものとして返す
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('repo') === BG.did && q.get('collection') === 'com.suibari.meyasuat.config') {
+		return json(res, 200, {
+			uri: `at://${BG.did}/com.suibari.meyasuat.config/self`,
+			cid: 'bafye2econfig',
+			value: { colorTheme: 'sky', backgroundImage: { $type: 'blob', ref: { $link: 'bafkreie2ebackground' }, mimeType: 'image/jpeg', size: 1 } }
+		});
+	}
 	// 箱主の公開 config の読み取りは常に失敗させる(PDS・AppView の一時的な障害を模す)。
 	// サーバーは inbox 等を既定値に落とすが、箱主本人はダッシュボードへ送られなければならない(issue #4)
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('collection') === 'com.suibari.meyasuat.config') {

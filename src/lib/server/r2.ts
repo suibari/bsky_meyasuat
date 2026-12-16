@@ -62,6 +62,11 @@ export function ogLiveKey(handle: string, messageId?: string): string {
 	return `${ogLivePrefix(handle)}${messageId ? `m/${encodeURIComponent(messageId)}` : 'box'}.png`;
 }
 
+// ogLiveKey(handle, messageId) の逆。
+export function ogLiveMessageId(handle: string, key: string): string {
+	return decodeURIComponent(key.slice(`${ogLivePrefix(handle)}m/`.length, -'.png'.length));
+}
+
 // 公開前(未回答メッセージ)のOGP画像と、ogLiveKey を導入する前に保存した画像の保存先。
 // 公開側からは、内容を解決して閲覧できると確かめた後にだけ読む。
 // ogVersion(テーマ/背景の組み合わせ)ごとに分け、設定変更で ogVersion が変われば別キーになる(古いものは box 保存時に掃除する)。
