@@ -15,6 +15,8 @@ export type User = {
 	// 'space' なら記名の質問は箱主の受信箱 space へ(docs/atproto-spaces.md)
 	inbox: 'space' | null;
 	ogVersion: string;
+	// 公開 config の読み取りに失敗し、テーマ・背景・箱の名前などが既定値に落ちている
+	configReadFailed: boolean;
 	createdAt: string;
 	updatedAt: string;
 };
@@ -86,6 +88,7 @@ function toUser(row: Record<string, unknown>): User {
 		backgroundImageCid: null,
 		inbox: null,
 		ogVersion: 'default-nobg',
+		configReadFailed: false,
 		createdAt: row.created_at as string,
 		updatedAt: row.updated_at as string
 	};
@@ -108,7 +111,10 @@ function computeOgVersion(colorTheme: string | null, backgroundImageCid: string 
 	return `${colorTheme ?? 'default'}-${backgroundImageCid ? backgroundImageCid.slice(0, 10) : 'nobg'}`;
 }
 
-async function getConfigByDid(did: string, fallback: PdsConfigFields): Promise<PdsConfigFields> {
+async function getConfigByDid(
+	did: string,
+	fallback: PdsConfigFields
+): Promise<PdsConfigFields & { configReadFailed?: boolean }> {
 	try {
 		const record = await getRecordByAtUri(`at://${did}/com.suibari.meyasuat.config/self`);
 		if (!record.found || !record.value) return fallback;
@@ -128,7 +134,7 @@ async function getConfigByDid(did: string, fallback: PdsConfigFields): Promise<P
 			did,
 			error: e instanceof Error ? e.message : String(e)
 		});
-		return fallback;
+		return { ...fallback, configReadFailed: true };
 	}
 }
 
@@ -165,6 +171,22 @@ function toMessage(row: Record<string, unknown>): Message {
 	};
 }
 
+// DBの障害(応答が2xx以外)を「該当なし」と区別して例外にする版。
+// 「見つからない」を根拠に保存済みのOGP画像を消す処理など、取り違えると困る呼び出しで使う。
+async function findUserOrThrow(env: Env, column: 'did' | 'handle', value: string): Promise<User | null> {
+	const res = await fetch(
+		`${env.POSTGREST_URL}/users?${column}=eq.${encodeURIComponent(value)}&limit=1`,
+		{ headers: headers(env) }
+	);
+	if (!res.ok) await throwPostgrestError(res, 'findUser');
+	const rows = await res.json() as Record<string, unknown>[];
+	return rows[0] ? withPdsConfig(toUser(rows[0])) : null;
+}
+
+export function getUserByDidOrThrow(env: Env, did: string): Promise<User | null> {
+	return findUserOrThrow(env, 'did', did);
+}
+
 export async function getUserByDid(env: Env, did: string): Promise<User | null> {
 	const res = await fetch(
 		`${env.POSTGREST_URL}/users?did=eq.${encodeURIComponent(did)}&limit=1`,
@@ -187,10 +209,10 @@ export async function getUserByHandle(env: Env, handle: string): Promise<User | 
 
 export async function resolveCreatorByHandle(env: Env, rawHandle: string): Promise<User | null> {
 	const handle = rawHandle.replace(/^@/, '');
-	let user = await getUserByHandle(env, handle);
+	let user = await findUserOrThrow(env, 'handle', handle);
 	if (!user) {
 		const resolved = await resolveHandle(handle);
-		if (resolved) user = await getUserByDid(env, resolved.did);
+		if (resolved) user = await findUserOrThrow(env, 'did', resolved.did);
 	}
 	return user;
 }

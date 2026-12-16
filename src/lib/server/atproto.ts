@@ -105,6 +105,17 @@ export type PdsListedRecord = {
 	value: Record<string, unknown>;
 };
 
+// 読み取り先(bsky.social)はまれに一時的な 5xx を返すので、読み取りに限り一度だけやり直す
+async function fetchWithRetry(url: string): Promise<Response> {
+	try {
+		const res = await fetch(url);
+		if (res.status < 500) return res;
+	} catch {
+		// 通信エラーも下でやり直す
+	}
+	return fetch(url);
+}
+
 export async function getRecordByAtUri(uri: string): Promise<PdsRecordLookupResult> {
 	const parsed = parseAtUri(uri);
 	if (!parsed) {
@@ -117,7 +128,7 @@ export async function getRecordByAtUri(uri: string): Promise<PdsRecordLookupResu
 		rkey: parsed.rkey
 	});
 
-	const res = await fetch(`${atprotoServiceUrl()}/xrpc/com.atproto.repo.getRecord?${query.toString()}`);
+	const res = await fetchWithRetry(`${atprotoServiceUrl()}/xrpc/com.atproto.repo.getRecord?${query.toString()}`);
 
 	if (res.ok) {
 		const data = await res.json() as { cid?: string; value?: Record<string, unknown> };
@@ -142,20 +153,23 @@ export async function getRecordByAtUri(uri: string): Promise<PdsRecordLookupResu
 export async function listRecordsByRepo(
 	repoDid: string,
 	collection: string,
-	limit = 50
+	limit = 50,
+	// 探しているレコードが見つかったら true を返すと、そのページで打ち切る
+	found?: (record: PdsListedRecord) => boolean
 ): Promise<PdsListedRecord[]> {
 	const records: PdsListedRecord[] = [];
 	let cursor: string | undefined;
 
 	do {
+		const pageLimit = Math.min(100, limit - records.length);
 		const query = new URLSearchParams({
 			repo: repoDid,
 			collection,
-			limit: String(Math.min(100, limit - records.length))
+			limit: String(pageLimit)
 		});
 		if (cursor) query.set('cursor', cursor);
 
-		const res = await fetch(`${atprotoServiceUrl()}/xrpc/com.atproto.repo.listRecords?${query.toString()}`);
+		const res = await fetchWithRetry(`${atprotoServiceUrl()}/xrpc/com.atproto.repo.listRecords?${query.toString()}`);
 		if (!res.ok) {
 			throw new Error(`listRecordsByRepo failed: ${res.status}`);
 		}
@@ -163,8 +177,14 @@ export async function listRecordsByRepo(
 			cursor?: string;
 			records?: Array<{ uri: string; cid: string; value: Record<string, unknown> }>;
 		};
-		records.push(...(data.records ?? []).filter((r) => !!r.uri && !!r.cid && !!r.value));
+		const page = data.records ?? [];
+		const valid = page.filter((r) => !!r.uri && !!r.cid && !!r.value);
+		records.push(...valid);
 		cursor = data.cursor;
+		// PDSは最後のページでも cursor を返すため、そのまま辿ると必ず空のページを1回余分に読む。
+		// 特定のレコードを探すときは、無いと言い切れるよう最後まで辿る代わりに見つかった時点で止める。
+		// 一覧のときは、要求した件数に満たなければ最後のページとみなす。
+		if (found ? valid.some(found) : page.length < pageLimit) break;
 	} while (cursor && records.length < limit);
 
 	return records.slice(0, limit);

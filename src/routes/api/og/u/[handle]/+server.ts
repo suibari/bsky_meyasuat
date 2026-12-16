@@ -5,7 +5,7 @@ import { respondOgImage, storeOgImage } from '$lib/server/ogImage.js';
 
 export const GET: RequestHandler = async ({ params, platform, url }) => {
 	if (!platform?.env) error(503, 'Service unavailable');
-	return respondOgImage(platform, url, () => resolveBoxOgSpec(platform.env, params.handle));
+	return respondOgImage(platform, url, { handle: params.handle }, () => resolveBoxOgSpec(platform.env, params.handle));
 };
 
 export const PUT: RequestHandler = async ({ params, platform, request, locals }) => {

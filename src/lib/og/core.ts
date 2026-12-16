@@ -6,13 +6,20 @@ import { getOgTheme, type OgTheme } from '../theme.js';
 
 export { initSatori, initResvg };
 
+// 失敗応答の本文をフォントやアイコンとしてキャッシュし、以後の描画を壊し続けないようにする
+async function fetchAsset(url: string): Promise<ArrayBuffer> {
+	const res = await fetch(url);
+	if (!res.ok) throw new Error(`Failed to fetch OGP asset: ${res.status} ${url}`);
+	return res.arrayBuffer();
+}
+
 let fontCache: { noto: ArrayBuffer; kill: ArrayBuffer } | null = null;
 
 export async function loadFonts(appUrl: string): Promise<{ noto: ArrayBuffer; kill: ArrayBuffer }> {
 	if (fontCache) return fontCache;
 	const [noto, kill] = await Promise.all([
-		fetch(`${appUrl}/fonts/NotoSansJP-Regular.ttf`).then((r) => r.arrayBuffer()),
-		fetch(`${appUrl}/fonts/GN-KillGothic-U-KanaNA.ttf`).then((r) => r.arrayBuffer())
+		fetchAsset(`${appUrl}/fonts/NotoSansJP-Regular.ttf`),
+		fetchAsset(`${appUrl}/fonts/GN-KillGothic-U-KanaNA.ttf`)
 	]);
 	fontCache = { noto, kill };
 	return fontCache;
@@ -48,8 +55,7 @@ export async function loadIcon(appUrl: string, color = '#0ea5e9'): Promise<strin
 	const cached = tintedIconCache.get(color);
 	if (cached) return cached;
 	if (!iconMaskCache) {
-		const res = await fetch(`${appUrl}/icon_meyasuat.png`);
-		const bytes = new Uint8Array(await res.arrayBuffer());
+		const bytes = new Uint8Array(await fetchAsset(`${appUrl}/icon_meyasuat.png`));
 		iconMaskCache = `data:image/png;base64,${bytesToBase64(bytes)}`;
 	}
 	const icon = svgToDataUri(`
@@ -140,7 +146,8 @@ export function buildQuestionNode(body: string, hasHeader = false, color = '#0f1
 				wordBreak: 'break-all',
 				fontFamily: '"Noto Sans JP"'
 			},
-			children: body
+			// フォームから送られた本文の改行は CRLF で、CR は字形が無く「▪」として描かれてしまう
+			children: body.replace(/\r\n?/g, '\n')
 		}
 	};
 }

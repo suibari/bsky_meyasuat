@@ -195,10 +195,10 @@ export async function getAnsweredMessageFromPdsById(
 	appUrl: string,
 	messageId: string
 ): Promise<Message | null> {
-	const records = await listRecordsByRepo(creatorDid, 'com.suibari.meyasuat.answer', 1000);
+	const isTarget = (rec: PdsListedRecord) => parseMessageIdFromUrl(asString(rec.value.url), appUrl) === messageId;
+	const records = await listRecordsByRepo(creatorDid, 'com.suibari.meyasuat.answer', 1000, isTarget);
 	for (const rec of records) {
-		const id = parseMessageIdFromUrl(asString(rec.value.url), appUrl);
-		if (id !== messageId) continue;
+		if (!isTarget(rec)) continue;
 		const stored = await getMessageById(env, messageId);
 		return messageFromAnswerRecord(rec, stored, appUrl);
 	}
