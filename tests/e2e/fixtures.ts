@@ -12,6 +12,8 @@ export const OTHER_SESSION_ID = 'e2e-session-other';
 // 箱に背景画像を設定しているアカウント(config を読める)
 export const BG_SESSION_ID = 'e2e-session-bg';
 export const BG_HANDLE = 'e2e-bg.test';
+// 設定の読み取りを途中で失敗させられる箱(モックの POST /test/config-failure?on=1|0 で切り替える)
+export const FLAKY_HANDLE = 'e2e-flaky.test';
 // 箱主の公開 repo にある回答済みの質問(箱のページの一覧に載る)
 export const LISTED_MESSAGE_ID = '00000000-0000-4000-8000-0000000000a1';
 

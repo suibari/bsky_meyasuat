@@ -35,6 +35,8 @@
 	"submit.button": "Send",
 	"submit.sending": "Sending...",
 	"submit.success": "Message sent!",
+	"submit.anonymous_unavailable": "We can't check this box's settings right now, so anonymous messages can't be sent. Please try again in a little while.",
+	"submit.recheck_settings": "Check settings again",
 	"submit.error.body_required": "Please enter a message",
 	"submit.error.too_long": "Message must be 10000 characters or less",
 	"submit.error.too_many_images": "You can attach up to 4 images",
