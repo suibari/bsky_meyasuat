@@ -38,11 +38,20 @@ async function resolveImage(url: string): Promise<string | null> {
 	}
 }
 
-export async function renderOgBlob(spec: OgSpec): Promise<Blob> {
+// 背景は取れなくても描画できてしまうので、取れなければ一度だけやり直し、それでも駄目なら失敗にする
+async function resolveImageRequiringBackground(spec: OgSpec, url: string): ReturnType<typeof resolveImage> {
+	const image = await resolveImage(url);
+	if (image || url !== spec.backgroundUrl) return image;
+	const retried = await resolveImage(url);
+	if (!retried) throw new Error('Failed to load OGP background');
+	return retried;
+}
+
+export async function renderOgBlob(spec: OgSpec, resolve = resolveImage): Promise<Blob> {
 	await ensureInit();
 	const appUrl = location.origin;
 	const fonts = await loadFonts(appUrl);
-	const png = await renderOgSpec(spec, { fonts, appUrl, resolveImage });
+	const png = await renderOgSpec(spec, { fonts, appUrl, resolveImage: resolve });
 	return new Blob([png as BlobPart], { type: 'image/png' });
 }
 
@@ -57,7 +66,9 @@ export async function publishOgImage(handle: string, messageId?: string): Promis
 	const path = ogPath(handle, messageId);
 	const specRes = await fetch(`/api/og/spec${path}`);
 	if (!specRes.ok) throw new Error(`Failed to load OGP spec: ${specRes.status}`);
-	const blob = await renderOgBlob((await specRes.json()) as OgSpec);
+	const spec = (await specRes.json()) as OgSpec;
+	// 背景の抜けた画像を保存すると完成品として配信され続けるので、保存せずに失敗させる
+	const blob = await renderOgBlob(spec, (url) => resolveImageRequiringBackground(spec, url));
 	const putRes = await fetch(`/api/og${path}`, { method: 'PUT', body: blob, headers: { 'Content-Type': 'image/png' } });
 	if (!putRes.ok) throw new Error(`Failed to store OGP image: ${putRes.status}`);
 	return blob;

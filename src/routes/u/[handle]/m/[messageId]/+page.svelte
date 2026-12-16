@@ -144,6 +144,10 @@
 			
 			if (data.isOwner) {
 				await recordAnswerOnPds(result.answer);
+				// 公開された時点で背景つきの画像を用意する。無いと最初のアクセスで背景なしの画像になる
+				void import('$lib/client/og.js')
+					.then(({ publishOgImage }) => publishOgImage(data.creator.handle, data.message.id))
+					.catch((e) => console.error('Failed to publish OGP image', e));
 			}
 			
 			await invalidateAll();

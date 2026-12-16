@@ -17,7 +17,7 @@ vi.mock('$lib/server/og.js', () => ({
 	}
 }));
 
-import { respondOgImage, storeOgImage } from '../../src/lib/server/ogImage.js';
+import { findDegradedOgImages, respondOgImage, storeOgImage } from '../../src/lib/server/ogImage.js';
 import { deleteR2Prefix, ogImageKey, ogLiveKey } from '../../src/lib/server/r2.js';
 import type { ResolvedOgSpec } from '../../src/lib/server/ogSpec.js';
 
@@ -224,5 +224,45 @@ describe('公開前と移行前の画像', () => {
 		await R2.put(ogImageKey(DID, 'sky-bg', hash, ID), 'legacy');
 		expect((await get(async () => resolved())).text).toBe('legacy');
 		expect(await (await liveObject())!.text()).toBe('legacy');
+	});
+});
+
+describe('描き直しが必要な画像の一覧', () => {
+	const box = (opts: Parameters<typeof resolved>[0] = {}) => resolved(opts);
+	const putBox = async (spec: ResolvedOgSpec) => {
+		const request = new Request(URL_, { method: 'PUT', body: browserPng('box') as BodyInit });
+		await storeOgImage(platform, request, { did: DID } as App.Locals['user'], async () => spec);
+		await settle();
+	};
+
+	it('Workerが背景なしで描いたメッセージを挙げ、本人が保存し直したら外す', async () => {
+		await putBox(box());
+		await get(async () => resolved());
+		expect(await findDegradedOgImages(platform.env, box())).toEqual([{ messageId: ID }]);
+		await put('browser');
+		expect(await findDegradedOgImages(platform.env, box())).toEqual([]);
+	});
+
+	it('箱は、未保存や内容が変わった場合も挙げる', async () => {
+		expect(await findDegradedOgImages(platform.env, box())).toEqual([{}]);
+		await putBox(box());
+		expect(await findDegradedOgImages(platform.env, box())).toEqual([]);
+		expect(await findDegradedOgImages(platform.env, box({ body: 'changed' }))).toEqual([{}]);
+	});
+
+	it('背景を設定していない、または設定を読めないときは何も挙げない', async () => {
+		await get(async () => resolved());
+		expect(await findDegradedOgImages(platform.env, box({ bg: false }))).toEqual([]);
+		expect(await findDegradedOgImages(platform.env, box({ configReadFailed: true }))).toEqual([]);
+	});
+
+	it('他人の画像は挙げず、一度に返すのは10件まで', async () => {
+		const meta = { customMetadata: { did: DID, hash: 'x', degraded: 'no-background' } };
+		await R2.put(ogLiveKey('owner.test2', 'other'), 'x', meta);
+		expect(await findDegradedOgImages(platform.env, box())).toEqual([{}]);
+		await Promise.all(Array.from({ length: 12 }, (_, i) => R2.put(ogLiveKey(HANDLE, `id/${i}`), 'x', meta)));
+		const targets = await findDegradedOgImages(platform.env, box());
+		expect(targets).toHaveLength(10);
+		expect(targets[1].messageId).toMatch(/^id\/\d+$/);
 	});
 });
