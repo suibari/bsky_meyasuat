@@ -75,7 +75,8 @@ test.describe('OGP画像の事前生成とR2配信', () => {
 		const res = await page.request.get(`/api/og/u/${USER_HANDLE}?v=${uniqueVersion()}`);
 		expect(res.status()).toBe(200);
 		expect(res.headers()['content-type']).toBe('image/png');
-		expect(res.headers()['cache-control']).toContain('max-age=86400');
+		// R2から先に返した画像は、今の内容と合っているか確かめ終わるまで長くキャッシュさせない
+		expect(res.headers()['cache-control']).toBe('public, max-age=60');
 		const body = await res.body();
 		expect(pngSize(body)).toEqual({ width: 1200, height: 630 });
 		expect(sha256(body)).toBe(published.hash);

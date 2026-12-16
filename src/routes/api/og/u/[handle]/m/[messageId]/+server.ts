@@ -10,8 +10,8 @@ export const GET: RequestHandler = async ({ params, platform, url }) => {
 	return respondOgImage(
 		platform,
 		url,
-		() => resolveMessageOgSpec(platform.env, params.handle, params.messageId, appUrl, null),
-		params.messageId
+		{ handle: params.handle, messageId: params.messageId },
+		() => resolveMessageOgSpec(platform.env, params.handle, params.messageId, appUrl, null)
 	);
 };
 

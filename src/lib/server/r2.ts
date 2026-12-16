@@ -52,8 +52,19 @@ export async function getTotalR2Bytes(
 	return total;
 }
 
-// ブラウザで事前生成したOGP画像の保存先。ogVersion(テーマ/背景の組み合わせ)ごとに分け、
-// 設定変更で ogVersion が変われば別キーになる(古いものは box 保存時に掃除する)。
+// 公開中のOGP画像の保存先。DBやPDSに問い合わせず、URLのハンドルとメッセージIDだけで引ける。
+// 中身が今の内容と合っているかは、保存時に付けたメタデータで配信後に確かめる(ogImage.ts)。
+export function ogLivePrefix(handle: string): string {
+	return `og-live/${encodeURIComponent(handle)}/`;
+}
+
+export function ogLiveKey(handle: string, messageId?: string): string {
+	return `${ogLivePrefix(handle)}${messageId ? `m/${encodeURIComponent(messageId)}` : 'box'}.png`;
+}
+
+// 公開前(未回答メッセージ)のOGP画像と、ogLiveKey を導入する前に保存した画像の保存先。
+// 公開側からは、内容を解決して閲覧できると確かめた後にだけ読む。
+// ogVersion(テーマ/背景の組み合わせ)ごとに分け、設定変更で ogVersion が変われば別キーになる(古いものは box 保存時に掃除する)。
 // 名前・アイコン・本文など ogVersion に含まれない内容の変化は specHash で区別し、古い画像を配信しないようにする。
 // ogVersion にはPDSレコード由来の文字列(colorTheme)が含まれるため、各要素はエンコードする。
 export function ogImagePrefix(did: string): string {
