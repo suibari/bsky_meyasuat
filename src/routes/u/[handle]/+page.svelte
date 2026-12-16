@@ -128,10 +128,10 @@
 		const user = data.user;
 		if (!user) return;
 		try {
-			const { putConfigRecord } = await import('$lib/client/oauthClient.js');
-			await putConfigRecord(data.appUrl, user.did, {
+			const { restoreAgent } = await import('$lib/client/oauthClient.js');
+			const { writeConfigRecord } = await import('$lib/client/configRecord.js');
+			await writeConfigRecord(await restoreAgent(data.appUrl, user.did), user.did, { shareHandleEnabled: shareHandle }, {
 				notifyEnabled: user.notifyEnabled,
-				shareHandleEnabled: shareHandle,
 				requireNamedEnabled: user.requireNamedEnabled,
 				boxName: user.boxName
 			});

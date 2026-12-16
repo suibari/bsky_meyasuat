@@ -20,6 +20,7 @@ declare global {
 				backgroundImageCid: string | null;
 				inbox: 'space' | null;
 				ogVersion: string;
+				configReadFailed: boolean;
 			} | null;
 			sessionId: string | null;
 			lang: 'ja' | 'en';

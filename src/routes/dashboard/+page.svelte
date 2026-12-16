@@ -22,16 +22,12 @@
 		if (!user) return;
 		void (async () => {
 			try {
-				const { restoreAgent, putConfigRecord } = await import('$lib/client/oauthClient.js');
+				const { restoreAgent } = await import('$lib/client/oauthClient.js');
+				const { readConfigRecord, writeConfigRecord } = await import('$lib/client/configRecord.js');
 				const agent = await restoreAgent(data.appUrl, user.did);
+				if (await readConfigRecord(agent, user.did)) return;
 
-				const existing = await agent.com.atproto.repo
-					.getRecord({ repo: user.did, collection: 'com.suibari.meyasuat.config', rkey: 'self' })
-					.then(() => true)
-					.catch(() => false);
-				if (existing) return;
-
-				await putConfigRecord(data.appUrl, user.did, {
+				await writeConfigRecord(agent, user.did, {}, {
 					notifyEnabled: user.notifyEnabled,
 					shareHandleEnabled: user.shareHandleEnabled,
 					requireNamedEnabled: user.requireNamedEnabled,
@@ -43,14 +39,26 @@
 		})();
 	});
 
-	// 背景なしの仮画像で配信されているリンクカードを、ここで描き直して差し替える(失敗しても次の表示でやり直す)。
-	onMount(() => {
+	// 背景なしの仮画像で配信されているリンクカードを、ここで描き直して差し替える。
+	// 直せなかったものは気づけるように知らせる(次に開いたときにもやり直す)。
+	let ogRepairFailed = $state(false);
+	let ogRepairing = $state(false);
+
+	async function repairOg() {
 		const handle = data.user?.handle;
 		if (!handle) return;
-		void import('$lib/client/ogRepair.js')
-			.then(({ repairOgImages }) => repairOgImages(handle))
-			.catch((e) => console.error('Failed to repair OGP images', e));
-	});
+		ogRepairing = true;
+		try {
+			const { repairOgImages } = await import('$lib/client/ogRepair.js');
+			ogRepairFailed = (await repairOgImages(handle)) > 0;
+		} catch (e) {
+			console.error('Failed to repair OGP images', e);
+		} finally {
+			ogRepairing = false;
+		}
+	}
+
+	onMount(() => void repairOg());
 
 	let copied = $state(false);
 	let deleteTargetId = $state<string | null>(null);
@@ -499,6 +507,18 @@
 </svelte:head>
 
 <div class="site-container py-8">
+	{#if ogRepairFailed}
+		<div role="status" class="mb-4 rounded-xl border border-amber-800 bg-amber-950 px-4 py-3 text-sm text-amber-200 flex flex-wrap items-center gap-3">
+			<p class="flex-1 min-w-48">{$t('dashboard.og_repair_failed')}</p>
+			<button
+				onclick={repairOg}
+				disabled={ogRepairing}
+				class="shrink-0 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-700 text-white px-3 py-1.5 rounded-lg transition-colors"
+			>
+				{$t('dashboard.og_retry')}
+			</button>
+		</div>
+	{/if}
 	<!-- URL シェア -->
 	<div class="bg-primary-950 border border-primary-800 rounded-2xl p-4 mb-6 flex flex-wrap items-center gap-3">
 		<div class="flex-1 min-w-0">
