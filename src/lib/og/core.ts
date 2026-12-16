@@ -55,17 +55,18 @@ export async function loadIcon(appUrl: string, color = '#0ea5e9'): Promise<strin
 	const cached = tintedIconCache.get(color);
 	if (cached) return cached;
 	if (!iconMaskCache) {
-		const bytes = new Uint8Array(await fetchAsset(`${appUrl}/icon_meyasuat.png`));
+		// 表示は最大72pxなので、その2倍の144pxに縮めた専用の画像を使う(元の700pxのデコードと縮小はCPUが重い)
+		const bytes = new Uint8Array(await fetchAsset(`${appUrl}/icon_meyasuat_og.png`));
 		iconMaskCache = `data:image/png;base64,${bytesToBase64(bytes)}`;
 	}
 	const icon = svgToDataUri(`
-<svg xmlns="http://www.w3.org/2000/svg" width="700" height="700" viewBox="0 0 700 700">
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">
   <defs>
-    <mask id="icon-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="700" height="700" mask-type="alpha">
-      <image href="${iconMaskCache}" width="700" height="700" />
+    <mask id="icon-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="144" height="144" mask-type="alpha">
+      <image href="${iconMaskCache}" width="144" height="144" />
     </mask>
   </defs>
-  <rect width="700" height="700" fill="${color}" mask="url(#icon-mask)" />
+  <rect width="144" height="144" fill="${color}" mask="url(#icon-mask)" />
 </svg>`);
 	tintedIconCache.set(color, icon);
 	return icon;
@@ -89,6 +90,12 @@ export async function fetchImageAsDataUri(url: string, timeoutMs = 1200): Promis
 	} finally {
 		if (timeoutId !== null) clearTimeout(timeoutId);
 	}
+}
+
+// 表示は最大140pxなので、Bluesky CDN の小さい版(128px)を使う。元の画像(1000px)はデコードと縮小のCPUが重い。
+// spec の avatarUrl 自体を変えると保存済み画像のハッシュが合わなくなるため、取得の直前に置き換える。
+export function avatarThumbnailUrl(url: string): string {
+	return url.replace('https://cdn.bsky.app/img/avatar/', 'https://cdn.bsky.app/img/avatar_thumbnail/');
 }
 
 export function buildAvatarNode(
@@ -605,11 +612,12 @@ export async function renderOgSpec(
 	const { fonts, appUrl, resolveImage } = opts;
 	const theme = getOgTheme(spec.colorTheme);
 	const image = (url: string | null) => (url ? resolveImage(url) : Promise.resolve<string | null>(null));
+	const avatar = (url: string | null) => image(url && avatarThumbnailUrl(url));
 	const icon = await loadIcon(appUrl, theme.flat.logoTitle);
 
 	if (spec.kind === 'box') {
 		const [avatarDataUri, backgroundImageDataUri] = await Promise.all([
-			image(spec.avatarUrl),
+			avatar(spec.avatarUrl),
 			image(spec.backgroundUrl)
 		]);
 		return renderOgPng(
@@ -627,8 +635,8 @@ export async function renderOgSpec(
 	}
 
 	const [senderAvatarDataUri, creatorAvatarDataUri, backgroundImageDataUri] = await Promise.all([
-		image(spec.sender?.avatarUrl ?? null),
-		image(spec.creatorAvatarUrl),
+		avatar(spec.sender?.avatarUrl ?? null),
+		avatar(spec.creatorAvatarUrl),
 		image(spec.backgroundUrl)
 	]);
 	return renderOgPng(
