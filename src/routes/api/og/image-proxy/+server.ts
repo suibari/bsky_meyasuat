@@ -11,7 +11,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 	const target = url.searchParams.get('url');
 	if (!target || !target.startsWith(ALLOWED_PREFIX)) error(400, 'Invalid url');
 
-	// satori は WebP をデコードできないため @jpeg を付けて取得する(既に付いていれば二重付与しない)
+	// 形式を揃えるため @jpeg を付けて取得する(既に付いていれば二重付与しない)
 	const fetchUrl = target.endsWith('@jpeg') ? target : `${target}@jpeg`;
 	const res = await fetch(fetchUrl);
 	if (!res.ok) error(res.status === 404 ? 404 : 502, 'Upstream error');

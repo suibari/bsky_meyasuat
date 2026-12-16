@@ -1,5 +1,5 @@
 // vite build 後に実行。
-// 1. resvg / yoga の .wasm を Cloudflare 出力ディレクトリへコピー
+// 1. takumi の .wasm を Cloudflare 出力ディレクトリへコピー
 // 2. _worker.js の先頭に静的 import を注入して、Cloudflare のデプロイ時
 //    バンドラが事前コンパイル済み WebAssembly.Module として解決できるようにする
 //    （Vite を通さないことが重要。Vite は .wasm を fetch/url に加工してしまう）
@@ -13,8 +13,7 @@ const OUT_DIR = '.svelte-kit/cloudflare';
 const WORKER = path.join(OUT_DIR, '_worker.js');
 
 const wasmFiles = [
-	{ src: require.resolve('@resvg/resvg-wasm/index_bg.wasm'), dest: 'resvg.wasm', binding: '__OG_RESVG_WASM' },
-	{ src: require.resolve('satori/yoga.wasm'), dest: 'yoga.wasm', binding: '__OG_YOGA_WASM' }
+	{ src: require.resolve('@takumi-rs/wasm/takumi_wasm_bg.wasm'), dest: 'takumi.wasm', binding: '__OG_TAKUMI_WASM' }
 ];
 
 if (!existsSync(WORKER)) {

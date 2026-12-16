@@ -1,6 +1,6 @@
 import { error, isHttpError } from '@sveltejs/kit';
 import type { R2ObjectBody } from '@cloudflare/workers-types';
-import { ensureInit, loadFonts, fetchImageAsDataUri, renderOgSpec } from '$lib/server/og.js';
+import { OG_HEIGHT, OG_WIDTH, ensureInit, fetchImageBytes, renderOgSpec } from '$lib/server/og.js';
 import { ogImageKey, ogImageKeyPrefix, ogImagePrefix, ogImageVersionPrefix, ogLiveKey, deleteR2Prefix } from '$lib/server/r2.js';
 import type { OgSpec } from '$lib/og/core.js';
 import type { ResolvedOgSpec } from '$lib/server/ogSpec.js';
@@ -13,8 +13,6 @@ const LONG_CACHE = 'public, max-age=86400, stale-while-revalidate=604800';
 const SHORT_CACHE = 'public, max-age=60';
 const RETRY_IMAGES_MS = 24 * 60 * 60 * 1000;
 const MAX_UPLOAD_BYTES = 2_000_000;
-const OG_WIDTH = 1200;
-const OG_HEIGHT = 630;
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 // 描画内容(spec)のハッシュ。保存時と配信時で同じspecなら同じキーになり、内容が変われば保存済み画像は使われない。
@@ -47,17 +45,15 @@ function pngResponse(body: BodyInit, cacheControl: string): Response {
 async function renderFallback(env: Env, origin: string, spec: OgSpec): Promise<{ png: Uint8Array; degraded: Degraded }> {
 	const appUrl = env.PUBLIC_APP_URL || origin;
 	await ensureInit();
-	const fonts = await loadFonts(appUrl);
 	let imageFailed = false;
 	const png = await renderOgSpec(
 		{ ...spec, backgroundUrl: null },
 		{
-			fonts,
 			appUrl,
 			resolveImage: async (url) => {
-				const dataUri = await fetchImageAsDataUri(url);
-				if (!dataUri) imageFailed = true;
-				return dataUri;
+				const bytes = await fetchImageBytes(url);
+				if (!bytes) imageFailed = true;
+				return bytes;
 			}
 		}
 	);
