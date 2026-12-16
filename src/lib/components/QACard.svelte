@@ -100,7 +100,7 @@
 {#snippet personRow(person: Person, personHref?: string)}
 	<div class="flex items-center gap-2 mb-2">
 		{#if personHref}
-			<a href={personHref}>
+			<a href={personHref} class="relative z-10">
 				{#if person.avatarUrl}
 					<img src={person.avatarUrl} alt="" class="w-6 h-6 rounded-full object-cover" />
 				{:else}
@@ -169,13 +169,13 @@
 	{/if}
 
 	{#if createdAt}
-		<p class="mt-4 text-xs text-slate-600">
+		<p class="mt-4 text-xs text-slate-400">
 			{$t('message.sent_at', { values: { date: formatDate(createdAt) } })}
 		</p>
 	{/if}
 
 	{#if questionActions}
-		<div class="mt-3 flex flex-wrap items-center justify-end gap-2">
+		<div class="mt-3 flex flex-wrap items-center justify-end gap-2 empty:hidden">
 			{@render questionActions()}
 		</div>
 	{/if}
@@ -205,7 +205,7 @@
 			</button>
 		{/if}
 		{#if answeredAt}
-			<p class="mt-4 text-xs text-slate-600">
+			<p class="mt-4 text-xs text-slate-400">
 				{$t('message.answered_at', { values: { date: formatDate(answeredAt) } })}
 			</p>
 		{/if}
@@ -218,21 +218,22 @@
 	{/if}
 {/snippet}
 
-{#if href}
-	<a
-		{href}
-		class="block relative bg-slate-900 rounded-2xl border {unread
-			? 'border-red-700'
-			: 'border-slate-800'} p-6 shadow-sm hover:border-primary-700 transition-colors"
-	>
-		{@render content()}
-	</a>
-{:else}
-	<div
-		class="relative bg-slate-900 rounded-2xl border {unread
-			? 'border-red-700'
-			: 'border-slate-800'} p-6 shadow-sm"
-	>
-		{@render content()}
-	</div>
-{/if}
+<!-- href があるときは末尾のリンクの当たり判定をカード全体へ広げる。カードごと <a> で囲むと、
+     中のアバターのリンクと入れ子になり、HTML として無効になるため -->
+<div
+	class="relative bg-slate-900 rounded-2xl border {unread
+		? 'border-red-700'
+		: 'border-slate-800'} p-6 shadow-sm {href ? 'hover:border-primary-700 transition-colors' : ''}"
+>
+	{@render content()}
+	{#if href}
+		<p class="mt-4 text-right">
+			<a
+				{href}
+				class="text-sm font-medium text-primary-400 hover:text-primary-300 transition-colors after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-primary-500"
+			>
+				{$t('box.open_answer')}
+			</a>
+		</p>
+	{/if}
+</div>

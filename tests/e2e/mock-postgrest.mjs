@@ -4,6 +4,8 @@ import { createServer } from 'node:http';
 
 const PORT = Number(process.env.MOCK_POSTGREST_PORT ?? 54330);
 const SESSION_ID = 'e2e-session';
+const APP_URL = 'http://127.0.0.1:4174';
+const LISTED_MESSAGE_ID = '00000000-0000-4000-8000-0000000000a1';
 const OTHER_SESSION_ID = 'e2e-session-other';
 const USER = {
 	did: 'did:plc:e2emeyasuattestuser00000',
@@ -58,6 +60,21 @@ createServer((req, res) => {
 	// IDを毎回変えればR2に保存済みのOGP画像が無い状態から試せる。
 	// e2e-message-answered で始まるIDは回答済み(回答レコードは下の getRecord が返す)。
 	if (req.method === 'GET' && table === 'messages') {
+		// 未読・既読タブの一覧。未回答の匿名質問を1件ずつ返す
+		if (q.get('creator_did') === `eq.${USER.did}` && q.get('answer_record_uri') === 'is.null') {
+			const isRead = q.get('is_read') === 'eq.true';
+			return json(res, 200, [{
+				id: `e2e-message-inbox-${isRead ? 'read' : 'unread'}`,
+				creator_did: USER.did,
+				body: 'E2Eテスト用の未回答の質問です',
+				image_keys: [],
+				is_read: isRead,
+				created_at: '2026-01-01T00:00:00.000Z',
+				question_record_uri: null,
+				answer_record_uri: null,
+				answered_at: null
+			}]);
+		}
 		const id = q.get('id')?.replace(/^eq\./, '');
 		return json(res, 200, id?.startsWith('e2e-message')
 			? [{
@@ -87,7 +104,22 @@ createServer((req, res) => {
 		});
 	}
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.listRecords') {
-		return json(res, 200, { records: [] });
+		// 箱主の公開 repo には回答レコードが1件ある。回答の url はアプリ自身のオリジンでないと一覧に載らない
+		const isOwnerAnswers = q.get('repo') === USER.did && q.get('collection') === 'com.suibari.meyasuat.answer';
+		return json(res, 200, {
+			records: isOwnerAnswers
+				? [{
+					uri: `at://${USER.did}/com.suibari.meyasuat.answer/listed`,
+					cid: 'bafye2eanswer',
+					value: {
+						question: 'E2Eテスト用の質問です',
+						answer: 'E2Eテスト用の回答です',
+						url: `${APP_URL}/u/${USER.handle}/m/${LISTED_MESSAGE_ID}`,
+						createdAt: '2026-01-02T00:00:00.000Z'
+					}
+				}]
+				: []
+		});
 	}
 	if (req.method === 'GET' && table === 'rate_limit_log') {
 		return json(res, 200, [], { 'Content-Range': '*/0' });
