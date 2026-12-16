@@ -1,7 +1,7 @@
 import { error, isHttpError } from '@sveltejs/kit';
-import type { R2ObjectBody } from '@cloudflare/workers-types';
+import type { R2ListOptions, R2ObjectBody } from '@cloudflare/workers-types';
 import { ensureInit, loadFonts, fetchImageAsDataUri, renderOgSpec } from '$lib/server/og.js';
-import { ogImageKey, ogImageKeyPrefix, ogImagePrefix, ogImageVersionPrefix, ogLiveKey, deleteR2Prefix } from '$lib/server/r2.js';
+import { ogImageKey, ogImageKeyPrefix, ogImagePrefix, ogImageVersionPrefix, ogLiveKey, ogLiveMessageId, ogLivePrefix, deleteR2Prefix } from '$lib/server/r2.js';
 import type { OgSpec } from '$lib/og/core.js';
 import type { ResolvedOgSpec } from '$lib/server/ogSpec.js';
 
@@ -12,6 +12,8 @@ const LONG_CACHE = 'public, max-age=86400, stale-while-revalidate=604800';
 // まだ確かめていない画像と、後で差し替わる画像
 const SHORT_CACHE = 'public, max-age=60';
 const RETRY_IMAGES_MS = 24 * 60 * 60 * 1000;
+// 1回のダッシュボード表示で描き直す上限。残りは次の表示で直す
+const MAX_REPAIRS = 10;
 const MAX_UPLOAD_BYTES = 2_000_000;
 const OG_WIDTH = 1200;
 const OG_HEIGHT = 630;
@@ -237,4 +239,30 @@ export async function storeOgImage(
 		])
 	);
 	return new Response(null, { status: 204 });
+}
+
+// 背景を設定しているのに、背景なしなどの仮の画像が配信されている箱/メッセージを返す。messageId が無いものは箱。
+// Workerでは背景を描けない(CPU上限)ため、箱主のブラウザがこれを受け取って描き直す。
+// メッセージは1件ごとの内容の解決が重いので、保存時の印だけで判断する。
+export async function findDegradedOgImages(env: Env, { creator, spec }: ResolvedOgSpec): Promise<{ messageId?: string }[]> {
+	if (creator.configReadFailed || spec.backgroundUrl === null) return [];
+
+	const targets: { messageId?: string }[] = [];
+	// 箱は最初のアクセスで背景なしにならないよう、未保存や内容が変わった場合も対象にする
+	const box = (await env.R2.head(ogLiveKey(creator.handle)))?.customMetadata;
+	if (!box || box.degraded || box.did !== creator.did || box.hash !== (await specHash(spec))) targets.push({});
+
+	const prefix = ogLivePrefix(creator.handle);
+	let cursor: string | undefined;
+	do {
+		// include を付けないとメタデータが返らない(型定義の既定の版には無いのでキャストする)
+		const list = await env.R2.list({ prefix: `${prefix}m/`, cursor, include: ['customMetadata'] } as R2ListOptions);
+		for (const object of list.objects) {
+			if (!object.customMetadata?.degraded) continue;
+			targets.push({ messageId: ogLiveMessageId(creator.handle, object.key) });
+			if (targets.length >= MAX_REPAIRS) return targets;
+		}
+		cursor = list.truncated ? list.cursor : undefined;
+	} while (cursor);
+	return targets;
 }

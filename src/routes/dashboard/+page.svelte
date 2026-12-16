@@ -43,6 +43,15 @@
 		})();
 	});
 
+	// 背景なしの仮画像で配信されているリンクカードを、ここで描き直して差し替える(失敗しても次の表示でやり直す)。
+	onMount(() => {
+		const handle = data.user?.handle;
+		if (!handle) return;
+		void import('$lib/client/ogRepair.js')
+			.then(({ repairOgImages }) => repairOgImages(handle))
+			.catch((e) => console.error('Failed to repair OGP images', e));
+	});
+
 	let copied = $state(false);
 	let deleteTargetId = $state<string | null>(null);
 	let deleteTargetType = $state<'message' | 'question' | 'answer'>('message');
