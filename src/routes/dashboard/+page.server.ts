@@ -1,22 +1,16 @@
 import type { PageServerLoad } from './$types';
-import type { Message } from '$lib/server/db.js';
-import { getMessages, getUserByDid } from '$lib/server/db.js';
+import { logServerError } from '$lib/server/errorLog.js';
+import type { Message, UserSummary } from '$lib/server/db.js';
+import { getMessages, getUserSummariesByDids } from '$lib/server/db.js';
 import {
-	countVisibleUnread,
 	createRecordCache,
 	filterMessagesByLiveQuestion,
 	getAnsweredMessagesFromPds,
 	getSentMessagesFromPds,
 	resolveAnsweredContent,
-	resolveQuestionContent
+	resolveQuestionContent,
+	type ListedAnswerRecord
 } from '$lib/server/pdsSync.js';
-
-type UserSummary = {
-	did: string;
-	handle: string;
-	displayName: string | null;
-	avatarUrl: string | null;
-};
 
 type DashboardMessage = Message & {
 	imageUrls: string[];
@@ -24,12 +18,16 @@ type DashboardMessage = Message & {
 	creator: UserSummary | null;
 };
 
+// 外部 fetch(サブリクエスト)の回数は、表示件数で頭打ちになるようにしている(issue #13)。
+// - 一覧・DB の突き合わせ・送信者/宛先は、それぞれまとめて1回ずつ引く
+// - 回答レコードは listRecords で読んだ値を使い、読み直さない
+// - 未読バッジの件数は /api/unread-count で別のリクエストとして数える
 export const load: PageServerLoad = async ({ locals, platform, url }) => {
 	const env = platform?.env;
 	const user = locals.user;
 	// Cookie 未送信などで user が無い場合は 500 にせず空で返す（layout が / へリダイレクト）
 	if (!user) {
-		return { messages: Promise.resolve([] as DashboardMessage[]), unreadCount: Promise.resolve(0), page: 0, tab: 'unread', appUrl: env?.PUBLIC_APP_URL ?? '' };
+		return { messages: Promise.resolve([] as DashboardMessage[] | null), page: 0, tab: 'unread', appUrl: env?.PUBLIC_APP_URL ?? '' };
 	}
 	const page = Math.max(0, parseInt(url.searchParams.get('page') ?? '0', 10));
 	const tabParam = url.searchParams.get('tab');
@@ -43,87 +41,79 @@ export const load: PageServerLoad = async ({ locals, platform, url }) => {
 	const limit = 20;
 	const cache = createRecordCache();
 
-	const messages: Promise<DashboardMessage[]> = (async () => {
+	const loadMessages = async (): Promise<DashboardMessage[]> => {
 		if (!env) return [];
+		const appUrl = env.PUBLIC_APP_URL ?? '';
 
-		const rawMessages = tab === 'answered'
-			? await getAnsweredMessagesFromPds(env, user.did, env.PUBLIC_APP_URL ?? '', { limit, offset: page * limit })
-			: tab === 'sent'
-				? await getSentMessagesFromPds(env, user.did, env.PUBLIC_APP_URL ?? '', { limit, offset: page * limit })
-				: await getMessages(env, user.did, {
-						limit,
-						offset: page * limit,
-						unreadOnly: tab === 'unread',
-						readOnly: tab === 'read'
-					});
-		const visibleMessages = tab === 'answered'
-			? rawMessages
-			: await filterMessagesByLiveQuestion(rawMessages, cache);
-
-		const enrichedOrNull = await Promise.all(visibleMessages.map(async (m) => {
-			let sender = null;
-			let resolvedQuestion = null;
-			if (tab !== 'answered') {
-				resolvedQuestion = await resolveQuestionContent(m, cache);
-				if (!resolvedQuestion) return null;
-			}
-			const senderDid = m.senderDid ?? resolvedQuestion?.senderDid ?? null;
-			if (env && senderDid) {
-				const senderUser = await getUserByDid(env, senderDid);
-				if (senderUser) {
-					sender = {
-						did: senderUser.did,
-						handle: senderUser.handle,
-						displayName: senderUser.displayName,
-						avatarUrl: senderUser.avatarUrl
-					};
-				}
-			}
-
-			let creator = null;
-			if (env && tab === 'sent') {
-				const creatorUser = await getUserByDid(env, m.creatorDid);
-				if (creatorUser) {
-					creator = {
-						did: creatorUser.did,
-						handle: creatorUser.handle,
-						displayName: creatorUser.displayName,
-						avatarUrl: creatorUser.avatarUrl
-					};
-				}
-			}
-
-			// 回答済みタブはPDSのanswerレコードをread-throughで正とする（DBの本文キャッシュは使わない）。
-			if (tab === 'answered') {
-				const resolved = await resolveAnsweredContent(env, m, cache);
+		if (tab === 'answered') {
+			const answered = await getAnsweredMessagesFromPds(env, user.did, appUrl, { limit, offset: page * limit });
+			const people = await getUserSummariesByDids(env, answered.flatMap((m) => (m.senderDid ? [m.senderDid] : [])));
+			const enriched = await Promise.all(answered.map(async ({ answerRecord, ...m }) => {
+				// 回答済みタブはPDSのanswerレコードをread-throughで正とする（DBの本文キャッシュは使わない）。
+				const resolved = await resolveAnsweredContent(env, m, cache, answerRecord satisfies ListedAnswerRecord);
 				if (!resolved) return null;
 				return {
 					...m,
 					body: resolved.body,
 					answer: resolved.answer,
 					imageUrls: resolved.imageUrls,
-					sender,
-					creator
+					sender: (m.senderDid && people.get(m.senderDid)) || null,
+					creator: null
 				};
-			}
+			}));
+			return enriched.filter((m): m is NonNullable<typeof m> => m !== null);
+		}
 
-			return {
-				...m,
-				body: resolvedQuestion?.body ?? m.body,
-				imageUrls: resolvedQuestion?.imageUrls ?? [],
-				sender,
-				creator
-			};
+		const rawMessages = tab === 'sent'
+			? await getSentMessagesFromPds(env, user.did, appUrl, { limit, offset: page * limit })
+			: await getMessages(env, user.did, {
+					limit,
+					offset: page * limit,
+					unreadOnly: tab === 'unread',
+					readOnly: tab === 'read'
+				});
+		const visibleMessages = await filterMessagesByLiveQuestion(rawMessages, cache);
+		const resolvedList = await Promise.all(visibleMessages.map(async (m) => {
+			const resolvedQuestion = await resolveQuestionContent(m, cache);
+			return resolvedQuestion ? { m, resolvedQuestion } : null;
 		}));
+		const resolved = resolvedList.filter((r): r is NonNullable<typeof r> => r !== null);
 
-		return enrichedOrNull.filter((m): m is NonNullable<typeof m> => m !== null);
-	})();
+		// 送信者(送った質問タブでは自分)と宛先を DID でまとめて引く。自分の分はセッションの情報で足りる
+		const self: UserSummary = { did: user.did, handle: user.handle, displayName: user.displayName, avatarUrl: user.avatarUrl };
+		const senderDidOf = ({ m, resolvedQuestion }: (typeof resolved)[number]) => m.senderDid ?? resolvedQuestion.senderDid ?? null;
+		const wanted = new Set<string>();
+		for (const r of resolved) {
+			const senderDid = senderDidOf(r);
+			if (senderDid) wanted.add(senderDid);
+			if (tab === 'sent') wanted.add(r.m.creatorDid);
+		}
+		wanted.delete(user.did);
+		const people = await getUserSummariesByDids(env, wanted);
+		people.set(user.did, self);
 
-	const unreadCount: Promise<number> = env ? countVisibleUnread(env, user.did, cache) : Promise.resolve(0);
+		return resolved.map((r) => {
+			const senderDid = senderDidOf(r);
+			return {
+				...r.m,
+				body: r.resolvedQuestion.body ?? r.m.body,
+				imageUrls: r.resolvedQuestion.imageUrls ?? [],
+				sender: (senderDid && people.get(senderDid)) || null,
+				creator: tab === 'sent' ? people.get(r.m.creatorDid) ?? null : null
+			};
+		});
+	};
+
+	// 一覧の取得に失敗したら null を返す(画面は「エラーが発生しました」)。reject のまま返すと、
+	// ストリーミングの promise が画面のハンドラより先に reject され、ブラウザに未処理の reject が出る(issue #13)。
+	// その代わり、handleError を通らないので元の例外はここでログに残す
+	const messages: Promise<DashboardMessage[] | null> = loadMessages().catch((e) => {
+		logServerError('failed to load dashboard messages', e, { tab, path: url.pathname });
+		return null;
+	});
 
 	return {
 		messages,
-		unreadCount,
 		page,
 		tab,
 		appUrl: env?.PUBLIC_APP_URL ?? ''

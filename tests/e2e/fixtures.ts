@@ -31,3 +31,13 @@ export const MSGFAIL_SESSION_ID = 'e2e-session-msgfail';
 // レート制限の判定だけが失敗する箱(設定は読める)
 export const RLFAIL_HANDLE = 'e2e-ratelimit-down.test';
 export const DBDOWN_MESSAGE_ID = 'e2e-dbdown-message-1';
+// 同じ質問への回答レコードが公開 repo に2件ある箱(回答の記録をやり直した場合など)
+export const DUP_SESSION_ID = 'e2e-session-dup';
+export const DUP_HANDLE = 'e2e-dup.test';
+export const DUP_MESSAGE_ID = '00000000-0000-4000-8000-0000000000a2';
+// 回答30件(半分は記名)・送った質問25件・記名の未読40件の箱(issue #13: 1回の表示の外部 fetch の回数を数える)
+export const MANY_SESSION_ID = 'e2e-session-many';
+export const MANY_HANDLE = 'e2e-many.test';
+export const manyMessageId = (n: number) => `bbbbbbbb-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+// 回答済みタブの一覧の取得(listRecords)が失敗する箱
+export const FAIL_SESSION_ID = 'e2e-session-fail';

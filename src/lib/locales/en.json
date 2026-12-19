@@ -66,6 +66,7 @@
 	"dashboard.space_retry": "Retry",
 	"dashboard.ban_sender": "Stop accepting questions from this sender",
 	"dashboard.unread": "{count} unread",
+	"dashboard.unread_approx": "{count}+ unread",
 	"dashboard.tab_unread": "Unread",
 	"dashboard.tab_read": "Read",
 	"dashboard.tab_answered": "Answered",

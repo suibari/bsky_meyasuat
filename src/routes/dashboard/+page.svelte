@@ -71,13 +71,43 @@
 	let replyError = $state<string | null>(null);
 	let deleteError = $state<string | null>(null);
 	let isDeleting = $state(false);
-	let resolvedMessages = $state<Awaited<PageData['messages']>>([]);
+	let resolvedMessages = $state<NonNullable<Awaited<PageData['messages']>>>([]);
 
 	$effect(() => {
 		let cancelled = false;
-		data.messages.then((messages) => {
-			if (!cancelled) resolvedMessages = messages;
-		});
+		data.messages.then(
+			(messages) => {
+				if (!cancelled) resolvedMessages = messages ?? [];
+			},
+			// 一覧の取得の失敗は下の {:catch} が画面に出す。ここで受けないと、未処理の reject としてもコンソールに出る(issue #13)。
+			// 今はサーバーが失敗を null で返すので reject は来ないが、念のため受けておく
+			() => {
+				if (!cancelled) resolvedMessages = [];
+			}
+		);
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	// 未読バッジの件数。一覧とは別のリクエストで数える(一覧のサーバー処理の外部通信の上限を食わないように。issue #13)。
+	// approximate は、記名の未読が多くて全部は確かめきれず「少なくとも count 件」の意味。
+	// 取得に失敗したらバッジを出さずに静かに諦める
+	let unreadCount = $state<{ count: number; approximate: boolean } | null>(null);
+	$effect(() => {
+		// 既読にする等で invalidateAll したら一覧と一緒に読み直す
+		void data.messages;
+		let cancelled = false;
+		fetch('/api/unread-count')
+			.then(async (res) => {
+				if (!res.ok) throw new Error(`unread-count ${res.status}`);
+				const body = (await res.json()) as { count: number; approximate: boolean };
+				if (!cancelled) unreadCount = body;
+			})
+			.catch((e) => {
+				console.warn('Failed to load unread count', e);
+				if (!cancelled) unreadCount = null;
+			});
 		return () => {
 			cancelled = true;
 		};
@@ -172,7 +202,7 @@
 	}
 
 	// DB 由来のメッセージと受信箱の質問を、同じ形で新しい順に並べる
-	function withSpace(messages: Awaited<PageData['messages']>) {
+	function withSpace(messages: NonNullable<Awaited<PageData['messages']>>) {
 		const tab = data.tab;
 		if (tab === 'sent') {
 			const sentRows = sentSpaceItems.map((q) => ({
@@ -557,17 +587,13 @@
 
 	<div class="flex items-center justify-between mb-4">
 		<h1 class="text-xl font-bold text-slate-100">{boxName}</h1>
-		<!-- svelte-ignore block_empty -->
-		{#await data.unreadCount}
-		{:then unreadCount}
-			{#if unreadCount + spaceUnreadCount > 0}
-				<span class="text-xs bg-red-600 text-white px-2.5 py-1 rounded-full font-medium">
-					{$t('dashboard.unread', { values: { count: unreadCount + spaceUnreadCount } })}
-				</span>
-			{/if}
-		{:catch}
-			<!-- 未読件数の取得に失敗した場合はバッジを出さずに静かに諦める -->
-		{/await}
+		{#if unreadCount && unreadCount.count + spaceUnreadCount > 0}
+			<span class="text-xs bg-red-600 text-white px-2.5 py-1 rounded-full font-medium" data-testid="unread-badge">
+				{$t(unreadCount.approximate ? 'dashboard.unread_approx' : 'dashboard.unread', {
+					values: { count: unreadCount.count + spaceUnreadCount }
+				})}
+			</span>
+		{/if}
 	</div>
 
 	<!-- タブ -->
@@ -623,6 +649,10 @@
 				<Spinner class="h-8 w-8 border-primary-500 border-t-transparent" />
 			</div>
 		{:then dbMessages}
+			{#if dbMessages === null}
+				<!-- 一覧の取得に失敗した(サーバーが例外を受けて null を返した) -->
+				{@render loadError()}
+			{:else}
 			{@const messages = withSpace(dbMessages)}
 			{#if messages.length === 0}
 				<div class="text-center py-16 text-slate-600">
@@ -765,12 +795,17 @@
 					</div>
 				{/if}
 			{/if}
+			{/if}
 		{:catch}
+			{@render loadError()}
+		{/await}
+
+		{#snippet loadError()}
 			<div class="text-center py-16 text-slate-600">
 				<p class="text-4xl mb-3">⚠️</p>
 				<p class="font-medium">{$t('error.generic')}</p>
 			</div>
-		{/await}
+		{/snippet}
 	</div>
 </div>
 

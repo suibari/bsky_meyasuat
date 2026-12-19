@@ -1,6 +1,7 @@
-import { error, type Handle } from '@sveltejs/kit';
+import { error, type Handle, type HandleServerError } from '@sveltejs/kit';
 import { cookieName, parseCookieValue } from '$lib/server/session.js';
 import { getSession, getUserByDid, PostgrestError } from '$lib/server/db.js';
+import { logServerError } from '$lib/server/errorLog.js';
 import { syncUserHandle } from '$lib/server/atproto.js';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -73,5 +74,18 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	return resolve(event, {
 		transformPageChunk: ({ html }) => html.replace('%lang%', lang)
+	});
+};
+
+// 予期しない例外の中身をサーバーのログに残す。SvelteKit は画面へ「Internal Error」とだけ返すので、
+// これが無いと原因(例: Workers の外部 fetch の上限 "Too many subrequests")を追えない(issue #13)。
+// 質問・回答の本文などの個人情報はログに出さない(URL はパスだけ。中身は errorLog.ts)。
+export const handleError: HandleServerError = ({ error: err, event, status }) => {
+	if (status === 404) return;
+	logServerError('unexpected error', err, {
+		status,
+		method: event.request.method,
+		route: event.route.id,
+		path: event.url.pathname
 	});
 };

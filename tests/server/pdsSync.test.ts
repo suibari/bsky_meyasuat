@@ -22,8 +22,11 @@ import {
 	resolveQuestionContent
 } from '$lib/server/pdsSync.js';
 import {
+	calls,
+	getRecordCallsFor,
 	getStoredMessage,
 	nextCid,
+	resetCalls,
 	removeRecord,
 	resetStores,
 	seedMessage,
@@ -233,7 +236,7 @@ describe('質問表示のPDSライブ判定', () => {
 		]);
 
 		expect(filtered.map((m) => m.id)).toEqual([anonymousId]);
-		await expect(countVisibleUnread(env, CREATOR)).resolves.toBe(1);
+		await expect(countVisibleUnread(env, CREATOR)).resolves.toEqual({ count: 1, approximate: false });
 	});
 
 	it('resolveQuestionContent は記名質問をPDSから、匿名質問をDB/R2キーから解決する', async () => {
@@ -307,6 +310,24 @@ describe('PDSからの一覧・詳細読み取り', () => {
 		expect(messages.map((m) => m.id)).toEqual([newId, oldId]);
 	});
 
+	it('同じ質問への回答レコードが複数あっても、回答済み一覧には新しいほうを1件だけ返す', async () => {
+		// 一覧の画面は質問の ID をキーに並べるので、同じ ID が2つあると描画が例外で止まる
+		const dupId = newMessageId();
+		const otherId = newMessageId();
+		seedAnswerRecord('古い回答', '質問', nextCid(), { named: false, rkey: 'dup-old', id: dupId, createdAt: '2026-01-01T00:00:00.000Z' });
+		seedAnswerRecord('別の回答', '別の質問', nextCid(), { named: false, rkey: 'other', id: otherId, createdAt: '2026-01-02T00:00:00.000Z' });
+		seedAnswerRecord('新しい回答', '質問', nextCid(), { named: false, rkey: 'dup-new', id: dupId, createdAt: '2026-01-03T00:00:00.000Z' });
+
+		const messages = await getAnsweredMessagesFromPds(env, CREATOR, APP_URL, { limit: 10 });
+
+		expect(messages.map((m) => [m.id, m.answer])).toEqual([
+			[dupId, '新しい回答'],
+			[otherId, '別の回答']
+		]);
+		// 重複を除いた後で件数を数える(ページ送りがずれない)
+		expect((await getAnsweredMessagesFromPds(env, CREATOR, APP_URL, { limit: 1, offset: 1 })).map((m) => m.id)).toEqual([otherId]);
+	});
+
 	it('送信済み一覧は送信者PDSのquestionレコードを返す', async () => {
 		currentId = newMessageId();
 		seedQuestionRecord('送信済み質問', nextCid());
@@ -320,6 +341,187 @@ describe('PDSからの一覧・詳細読み取り', () => {
 			body: '送信済み質問',
 			senderDid: SENDER,
 			questionRecordUri: questionUri()
+		});
+	});
+});
+
+// =============================================================================
+// issue #13: 一覧1回の表示で外部 fetch(Workers のサブリクエスト。無料プランは50回まで)が件数に比例して増え、
+// 上限に当たって一覧全体が「エラーが発生しました」になっていた。回数が表示件数で頭打ちになることを確かめる。
+// =============================================================================
+describe('issue #13: 一覧の外部 fetch の回数', () => {
+	// 回答を count 件。偶数番目は記名(送信者のサーバーに質問レコードがある)、奇数番目は匿名
+	function seedManyAnswers(count: number): string[] {
+		const ids: string[] = [];
+		for (let i = 0; i < count; i++) {
+			const id = newMessageId();
+			ids.push(id);
+			const createdAt = new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString();
+			if (i % 2 === 0) {
+				const qCid = nextCid();
+				seedPdsRecord({
+					uri: questionUri(`q${i}`),
+					cid: qCid,
+					value: { text: `ライブの質問${i}`, subject: CREATOR, url: urlFor(id), createdAt }
+				});
+				seedPdsRecord({
+					uri: answerUri(`a${i}`),
+					cid: nextCid(),
+					value: {
+						answer: `回答${i}`,
+						question: `回答時点の質問${i}`,
+						subject: SENDER,
+						questionRef: { uri: questionUri(`q${i}`), cid: qCid },
+						url: urlFor(id),
+						createdAt
+					}
+				});
+			} else {
+				seedAnswerRecord(`回答${i}`, `匿名の質問${i}`, nextCid(), { named: false, rkey: `a${i}`, id, createdAt });
+			}
+		}
+		return ids;
+	}
+
+	async function resolveList(list: Awaited<ReturnType<typeof getAnsweredMessagesFromPds>>) {
+		return Promise.all(list.map(({ answerRecord, ...m }) => resolveAnsweredContent(env, m, undefined, answerRecord)));
+	}
+
+	for (const total of [30, 100]) {
+		it(`回答が${total}件あっても、DB の突き合わせは表示分を1回でまとめて引き、1件ずつは引かない`, async () => {
+			seedManyAnswers(total);
+			resetCalls();
+
+			const list = await getAnsweredMessagesFromPds(env, CREATOR, APP_URL, { limit: 20 });
+
+			expect(list).toHaveLength(20);
+			expect(calls.listRecordsByRepo).toBe(1);
+			expect(calls.getMessagesByIds).toBe(1);
+			expect(calls.getMessageById).toBe(0);
+		});
+	}
+
+	it('一覧で読んだ回答レコードを渡せば、回答レコードを読み直さない(記名の質問だけライブで読む)', async () => {
+		seedManyAnswers(30);
+		resetCalls();
+
+		const list = await getAnsweredMessagesFromPds(env, CREATOR, APP_URL, { limit: 20 });
+		const resolved = await resolveList(list);
+
+		expect(resolved.every((r) => r !== null)).toBe(true);
+		expect(getRecordCallsFor(ANSWER_COLLECTION)).toBe(0);
+		// 表示20件のうち記名は10件。その質問レコードだけを読む
+		expect(getRecordCallsFor(QUESTION_COLLECTION)).toBe(10);
+		// 新しい順(29 → 10)。記名はライブの質問、匿名は回答レコードの質問を出す
+		expect(resolved[0]).toMatchObject({ body: '匿名の質問29', answer: '回答29' });
+		expect(resolved[1]).toMatchObject({ body: 'ライブの質問28', answer: '回答28' });
+	});
+
+	it('回答が30件でも100件でも、表示1回の外部の読み取り回数は変わらない', async () => {
+		async function countFor(total: number): Promise<number> {
+			resetStores();
+			seedManyAnswers(total);
+			resetCalls();
+			await resolveList(await getAnsweredMessagesFromPds(env, CREATOR, APP_URL, { limit: 20 }));
+			return calls.listRecordsByRepo + calls.getMessagesByIds + calls.getMessageById + calls.getRecordByAtUri.length;
+		}
+		const at30 = await countFor(30);
+		const at100 = await countFor(100);
+		expect(at30).toBe(1 + 1 + 10);
+		expect(at100).toBe(at30);
+	});
+
+	it('一覧の値を使っても、記名の質問の取り下げ・書き換え(cid 不一致)は従来どおり表示しない', async () => {
+		const [newestId] = seedManyAnswers(2).reverse();
+		// i=0 が記名(古いほう)、i=1 が匿名(新しいほう)
+		const list = await getAnsweredMessagesFromPds(env, CREATOR, APP_URL, { limit: 20 });
+		expect(list.map((m) => m.id)[0]).toBe(newestId);
+
+		tamperRecord(questionUri('q0'), { value: { text: '書き換えた質問' }, cid: nextCid() });
+		let resolved = await resolveList(list);
+		expect(resolved[0]).toMatchObject({ body: '匿名の質問1' });
+		expect(resolved[1]).toBeNull();
+		expect(tamperReasonLogged('question-edited-after-answered')).toBe(true);
+
+		removeRecord(questionUri('q0'));
+		resolved = await resolveList(list);
+		expect(resolved[1]).toBeNull();
+	});
+
+	it('一覧の値を持たない経路(回答ページ本体・OGP)では、従来どおり回答レコードを読み直す', async () => {
+		const [id] = seedManyAnswers(1);
+		const message = await getAnsweredMessageFromPdsById(env, CREATOR, APP_URL, id);
+		resetCalls();
+
+		await expect(resolveAnsweredContent(env, message!)).resolves.toMatchObject({ body: 'ライブの質問0', answer: '回答0' });
+		expect(getRecordCallsFor(ANSWER_COLLECTION)).toBe(1);
+
+		// 回答を消したら(一覧の値を持たない経路では)表示しない
+		removeRecord(answerUri('a0'));
+		await expect(resolveAnsweredContent(env, message!)).resolves.toBeNull();
+	});
+
+	it('DB に行が残っている回答は、まとめて引いた行の既読・画像を使う', async () => {
+		const [id] = seedManyAnswers(1);
+		seedMessage({ id, creatorDid: CREATOR, body: '', isRead: false, imageKeys: ['messages/2026/01/x.jpg'], answerRecordUri: answerUri('a0') });
+
+		const [m] = await getAnsweredMessagesFromPds(env, CREATOR, APP_URL, { limit: 20 });
+
+		expect(m).toMatchObject({ id, isRead: false, imageKeys: ['messages/2026/01/x.jpg'] });
+	});
+
+	it('送った質問の一覧も、DB の突き合わせは表示分を1回でまとめて引く', async () => {
+		for (let i = 0; i < 30; i++) {
+			const id = newMessageId();
+			seedQuestionRecord(`送った質問${i}`, nextCid(), `q${i}`, id);
+			if (i === 0) seedMessage({ id, creatorDid: CREATOR, body: '', isRead: true, answerRecordUri: answerUri() });
+		}
+		resetCalls();
+
+		const list = await getSentMessagesFromPds(env, SENDER, APP_URL, { limit: 20 });
+
+		expect(list).toHaveLength(20);
+		expect(calls.getMessagesByIds).toBe(1);
+		expect(calls.getMessageById).toBe(0);
+		expect(getRecordCallsFor(QUESTION_COLLECTION)).toBe(0);
+		const all = await getSentMessagesFromPds(env, SENDER, APP_URL, { limit: 40 });
+		expect(all.filter((m) => m.answerRecordUri)).toHaveLength(1);
+	});
+
+	describe('未読バッジ: 記名の未読の確かめは上限まで', () => {
+		function seedUnread(named: number, anonymous: number): void {
+			for (let i = 0; i < named; i++) {
+				const id = newMessageId();
+				seedMessage({
+					id,
+					creatorDid: CREATOR,
+					body: '',
+					senderDid: SENDER,
+					questionRecordUri: questionUri(`u${i}`),
+					createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString()
+				});
+				seedQuestionRecord(`記名の未読${i}`, nextCid(), `u${i}`, id);
+			}
+			for (let i = 0; i < anonymous; i++) {
+				seedMessage({ id: newMessageId(), creatorDid: CREATOR, body: `匿名の未読${i}` });
+			}
+		}
+
+		it('記名の未読が上限(30件)以下なら、全部確かめて正確な件数を返す', async () => {
+			seedUnread(30, 2);
+			removeRecord(questionUri('u0'));
+			resetCalls();
+
+			await expect(countVisibleUnread(env, CREATOR)).resolves.toEqual({ count: 31, approximate: false });
+			expect(getRecordCallsFor(QUESTION_COLLECTION)).toBe(30);
+		});
+
+		it('記名の未読が上限を超えたら、30件で確かめるのをやめ、概数(少なくとも N 件)にする', async () => {
+			seedUnread(45, 2);
+			resetCalls();
+
+			await expect(countVisibleUnread(env, CREATOR)).resolves.toEqual({ count: 32, approximate: true });
+			expect(getRecordCallsFor(QUESTION_COLLECTION)).toBe(30);
 		});
 	});
 });

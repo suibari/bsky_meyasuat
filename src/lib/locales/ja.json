@@ -66,6 +66,7 @@
 	"dashboard.space_retry": "再読み込み",
 	"dashboard.ban_sender": "この送信者からの質問を今後受け付けない",
 	"dashboard.unread": "{count} 件の未読",
+	"dashboard.unread_approx": "{count} 件以上の未読",
 	"dashboard.tab_unread": "未読",
 	"dashboard.tab_read": "既読",
 	"dashboard.tab_answered": "回答済み",

@@ -1,6 +1,6 @@
 import type { PageServerLoad } from './$types';
 import { error, redirect } from '@sveltejs/kit';
-import { getMessageById, getUserByDid, getUserByHandle } from '$lib/server/db.js';
+import { getMessageById, getUserByDid, getUserByHandle, getUserSummariesByDids } from '$lib/server/db.js';
 import { resolveHandle } from '$lib/server/atproto.js';
 import { canViewMessage, createRecordCache, getAnsweredMessageFromPdsById, getAnsweredMessagesFromPds, isQuestionVisibleFromPds, resolveAnsweredContent, resolveQuestionContent } from '$lib/server/pdsSync.js';
 import { resolveMessageImageUrls } from '$lib/server/messageImages.js';
@@ -67,19 +67,9 @@ export const load: PageServerLoad = async ({ params, platform, locals, url }) =>
 		redirect(301, `/u/${creator.handle}/m/${message.id}`);
 	}
 
-	let senderProfile = null;
+	// 送信者は表示名・アバターだけ要るので、公開 config を読まない取得で足りる(issue #13)
 	const senderDid = message.senderDid ?? resolvedQuestion?.senderDid ?? null;
-	if (senderDid) {
-		const sender = await getUserByDid(env, senderDid);
-		if (sender) {
-			senderProfile = {
-				did: sender.did,
-				handle: sender.handle,
-				displayName: sender.displayName,
-				avatarUrl: sender.avatarUrl
-			};
-		}
-	}
+	const senderProfile = senderDid ? (await getUserSummariesByDids(env, [senderDid])).get(senderDid) ?? null : null;
 
 	const isOwner = locals.user?.did === message.creatorDid;
 
@@ -88,8 +78,9 @@ export const load: PageServerLoad = async ({ params, platform, locals, url }) =>
 			limit: 10,
 			excludeId: message.id
 		});
-		return (await Promise.all(records.map(async (m) => {
-			const resolved = await resolveAnsweredContent(env, m, cache);
+		// 回答レコードは一覧で読んだ値を使い、読み直さない(issue #13)
+		return (await Promise.all(records.map(async ({ answerRecord, ...m }) => {
+			const resolved = await resolveAnsweredContent(env, m, cache, answerRecord);
 			if (!resolved) return null;
 			return {
 				id: m.id,
