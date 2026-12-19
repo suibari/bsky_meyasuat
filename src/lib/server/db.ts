@@ -46,9 +46,13 @@ type Env = App.Platform['env'];
 
 export class PostgrestError extends Error {
 	code?: string;
-	constructor(message: string, code?: string) {
+	// PostgREST の HTTP ステータス(通信エラーなど応答が無い場合は undefined)
+	status?: number;
+	constructor(message: string, code?: string, status?: number) {
 		super(message);
+		this.name = 'PostgrestError';
 		this.code = code;
+		this.status = status;
 	}
 }
 
@@ -60,7 +64,15 @@ async function throwPostgrestError(res: Response, action: string): Promise<never
 	} catch {
 		// レスポンスがJSONでない場合は code なしで投げる
 	}
-	throw new PostgrestError(`${action} failed: ${text}`, code);
+	throw new PostgrestError(`${action} failed: ${text}`, code, res.status);
+}
+
+// 読み取りの応答を行の配列として返す。2xx 以外は「該当なし」ではなく障害として例外にする(issue #23)。
+// 呼び出し側が空配列・null を「データが無い」と扱うため、ここで取り違えるとログアウト・未読なし・
+// 箱が見つからない、のように見えてしまう。0件を「無い」と扱ってよいのは 2xx のときだけ。
+async function readRows<T = Record<string, unknown>>(res: Response, action: string): Promise<T[]> {
+	if (!res.ok) await throwPostgrestError(res, action);
+	return await res.json() as T[];
 }
 
 function headers(env: Env): HeadersInit {
@@ -171,15 +183,15 @@ function toMessage(row: Record<string, unknown>): Message {
 	};
 }
 
-// DBの障害(応答が2xx以外)を「該当なし」と区別して例外にする版。
-// 「見つからない」を根拠に保存済みのOGP画像を消す処理など、取り違えると困る呼び出しで使う。
+// DBの障害(応答が2xx以外)を「該当なし」と区別して例外にする。
+// 「見つからない」を根拠に保存済みのOGP画像を消す処理など、取り違えると困る呼び出しのために先に作った版で、
+// issue #23 で getUserByDid / getUserByHandle も同じ扱いにした。
 async function findUserOrThrow(env: Env, column: 'did' | 'handle', value: string): Promise<User | null> {
 	const res = await fetch(
 		`${env.POSTGREST_URL}/users?${column}=eq.${encodeURIComponent(value)}&limit=1`,
 		{ headers: headers(env) }
 	);
-	if (!res.ok) await throwPostgrestError(res, 'findUser');
-	const rows = await res.json() as Record<string, unknown>[];
+	const rows = await readRows(res, 'findUser');
 	return rows[0] ? withPdsConfig(toUser(rows[0])) : null;
 }
 
@@ -187,24 +199,14 @@ export function getUserByDidOrThrow(env: Env, did: string): Promise<User | null>
 	return findUserOrThrow(env, 'did', did);
 }
 
-export async function getUserByDid(env: Env, did: string): Promise<User | null> {
-	const res = await fetch(
-		`${env.POSTGREST_URL}/users?did=eq.${encodeURIComponent(did)}&limit=1`,
-		{ headers: headers(env) }
-	);
-	if (!res.ok) return null;
-	const rows = await res.json() as Record<string, unknown>[];
-	return rows[0] ? withPdsConfig(toUser(rows[0])) : null;
+// 居なければ null。DB が 2xx 以外を返したら PostgrestError を投げる(issue #23)
+export function getUserByDid(env: Env, did: string): Promise<User | null> {
+	return findUserOrThrow(env, 'did', did);
 }
 
-export async function getUserByHandle(env: Env, handle: string): Promise<User | null> {
-	const res = await fetch(
-		`${env.POSTGREST_URL}/users?handle=eq.${encodeURIComponent(handle)}&limit=1`,
-		{ headers: headers(env) }
-	);
-	if (!res.ok) return null;
-	const rows = await res.json() as Record<string, unknown>[];
-	return rows[0] ? withPdsConfig(toUser(rows[0])) : null;
+// 居なければ null。DB が 2xx 以外を返したら PostgrestError を投げる(issue #23)
+export function getUserByHandle(env: Env, handle: string): Promise<User | null> {
+	return findUserOrThrow(env, 'handle', handle);
 }
 
 export async function resolveCreatorByHandle(env: Env, rawHandle: string): Promise<User | null> {
@@ -271,8 +273,8 @@ export async function getSession(env: Env, sessionId: string): Promise<Session |
 		`${env.POSTGREST_URL}/sessions?session_id=eq.${encodeURIComponent(sessionId)}&limit=1`,
 		{ headers: headers(env) }
 	);
-	if (!res.ok) return null;
-	const rows = await res.json() as Record<string, unknown>[];
+	// 2xx 以外を null にすると、DB 障害の間ログアウトしたように見える(issue #23)
+	const rows = await readRows(res, 'getSession');
 	if (!rows[0]) return null;
 	const row = rows[0];
 	return {
@@ -320,8 +322,8 @@ export async function getMessages(
 	if (unreadOnly) url += '&is_read=eq.false&answer_record_uri=is.null';
 	if (readOnly) url += '&is_read=eq.true&answer_record_uri=is.null';
 	const res = await fetch(url, { headers: headers(env) });
-	if (!res.ok) return [];
-	const rows = await res.json() as Record<string, unknown>[];
+	// 2xx 以外を空配列にすると、DB 障害の間「未読のメッセージはありません」と表示される(issue #23)
+	const rows = await readRows(res, 'getMessages');
 	return rows.map(toMessage);
 }
 
@@ -330,8 +332,7 @@ export async function getMessageById(env: Env, id: string): Promise<Message | nu
 		`${env.POSTGREST_URL}/messages?id=eq.${encodeURIComponent(id)}&limit=1`,
 		{ headers: headers(env) }
 	);
-	if (!res.ok) return null;
-	const rows = await res.json() as Record<string, unknown>[];
+	const rows = await readRows(res, 'getMessageById');
 	return rows[0] ? toMessage(rows[0]) : null;
 }
 
@@ -342,8 +343,7 @@ export async function creatorOwnsImageKey(env: Env, creatorDid: string, key: str
 		`${env.POSTGREST_URL}/messages?creator_did=eq.${encodeURIComponent(creatorDid)}&image_keys=cs.${encodeURIComponent(contains)}&select=id&limit=1`,
 		{ headers: headers(env) }
 	);
-	if (!res.ok) return false;
-	const rows = await res.json() as unknown[];
+	const rows = await readRows(res, 'creatorOwnsImageKey');
 	return rows.length > 0;
 }
 
@@ -398,8 +398,8 @@ export async function updateMessageQuestionRef(
 			body: JSON.stringify({ question_record_uri: uri, body: '' })
 		}
 	);
-	if (!res.ok) return false;
-	const rows = await res.json() as unknown[];
+	// 2xx で0件のときだけ「既に紐付いている」(false)。障害は例外にする(issue #23)
+	const rows = await readRows(res, 'updateMessageQuestionRef');
 	return rows.length > 0;
 }
 
@@ -411,8 +411,7 @@ export async function deleteQuestionForSender(env: Env, id: string, senderDid: s
 			headers: headers(env)
 		}
 	);
-	if (!res.ok) return false;
-	const rows = await res.json() as unknown[];
+	const rows = await readRows(res, 'deleteQuestionForSender');
 	return rows.length > 0;
 }
 
@@ -421,8 +420,8 @@ export async function getCreatorImageKeys(env: Env, creatorDid: string): Promise
 		`${env.POSTGREST_URL}/messages?creator_did=eq.${encodeURIComponent(creatorDid)}&select=image_keys`,
 		{ headers: headers(env) }
 	);
-	if (!res.ok) return [];
-	const rows = await res.json() as { image_keys: string[] | null }[];
+	// 2xx 以外を空配列にすると、退会時に画像を消さないまま DB の行だけ消してしまう(issue #23)
+	const rows = await readRows<{ image_keys: string[] | null }>(res, 'getCreatorImageKeys');
 	return rows.flatMap((row) => row.image_keys ?? []);
 }
 
@@ -445,6 +444,9 @@ export async function deleteBoxAndRelatedData(env: Env, did: string): Promise<vo
 	}
 }
 
+// 送信元の件数が上限未満なら true。件数を確かめられないとき(DB が 2xx 以外を返した、
+// 件数のヘッダーが無い・読めない)は、黙って許可せず PostgrestError を投げる(fail-closed, issue #23)。
+// 障害の間に匿名の質問を連投されないようにするため。送信 API はこれを 503 にして送信者へ伝える。
 export async function checkRateLimit(
 	env: Env,
 	ipHash: string,
@@ -459,16 +461,26 @@ export async function checkRateLimit(
 			headers: { ...headers(env), Prefer: 'count=exact' }
 		}
 	);
-	const count = res.headers.get('Content-Range')?.split('/')[1];
-	return !count || parseInt(count, 10) < maxCount;
+	if (!res.ok) await throwPostgrestError(res, 'checkRateLimit');
+	// 応答本文は使わないが、読み切って接続を解放する
+	await res.body?.cancel();
+	const total = res.headers.get('Content-Range')?.split('/')[1];
+	const count = total && /^\d+$/.test(total) ? Number(total) : NaN;
+	if (!Number.isFinite(count)) {
+		throw new PostgrestError('checkRateLimit failed: count is unavailable', undefined, res.status);
+	}
+	return count < maxCount;
 }
 
+// 送信を1件数える。記録できなければ例外にする(数えられない送信を許すと fail-open になるため)
 export async function logRateLimit(env: Env, ipHash: string, creatorDid: string): Promise<void> {
-	await fetch(`${env.POSTGREST_URL}/rate_limit_log`, {
+	const res = await fetch(`${env.POSTGREST_URL}/rate_limit_log`, {
 		method: 'POST',
 		headers: { ...headers(env), Prefer: 'return=minimal' },
 		body: JSON.stringify({ ip_hash: ipHash, creator_did: creatorDid })
 	});
+	if (!res.ok) await throwPostgrestError(res, 'logRateLimit');
+	await res.body?.cancel();
 }
 
 // レート制限の判定に使わなくなった古いログを削除する。IPハッシュを必要以上に保持しないため。

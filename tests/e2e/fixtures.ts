@@ -22,3 +22,12 @@ export function sessionCookieValue(sessionId: string = SESSION_ID): string {
 	const sig = createHmac('sha256', SESSION_SECRET).update(sessionId).digest('base64url');
 	return `${sessionId}.${sig}`;
 }
+
+// DB(PostgREST)の障害を再現する ID・ハンドル(issue #23)。モックはこれらにだけ 503 を返す
+export const DBDOWN_SESSION_ID = 'e2e-session-dbdown';
+export const DBDOWN_HANDLE = 'e2e-dbdown.test';
+// メッセージ一覧の読み取りだけが失敗するアカウント
+export const MSGFAIL_SESSION_ID = 'e2e-session-msgfail';
+// レート制限の判定だけが失敗する箱(設定は読める)
+export const RLFAIL_HANDLE = 'e2e-ratelimit-down.test';
+export const DBDOWN_MESSAGE_ID = 'e2e-dbdown-message-1';

@@ -46,6 +46,33 @@ const FLAKY = {
 };
 let flakyConfigFails = false;
 
+// DB(PostgREST)の障害を再現する(issue #23)。他のテストと並行して動くよう、決まった ID・ハンドルにだけ 503 を返す
+// - セッション DBDOWN_SESSION_ID の読み取り
+// - ハンドル DBDOWN_HANDLE の箱主の読み取り
+// - MSGFAIL(セッション MSGFAIL_SESSION_ID)宛てのメッセージ一覧
+// - RLFAIL の箱へのレート制限の判定
+// - ID が e2e-dbdown-message で始まるメッセージの読み取り
+const DBDOWN_SESSION_ID = 'e2e-session-dbdown';
+const DBDOWN_HANDLE = 'e2e-dbdown.test';
+const MSGFAIL_SESSION_ID = 'e2e-session-msgfail';
+const MSGFAIL = {
+	...USER,
+	did: 'did:plc:e2emeyasuatmsgfailuser00',
+	handle: 'e2e-msgfail.test',
+	display_name: 'E2E一覧障害'
+};
+const RLFAIL = {
+	...USER,
+	did: 'did:plc:e2emeyasuatratelimitdown0',
+	handle: 'e2e-ratelimit-down.test',
+	display_name: 'E2Eレート制限障害'
+};
+
+function dbOutage(res) {
+	// PostgREST が DB に繋がらないときの応答。中身は画面に出てはいけない
+	return json(res, 503, { code: 'PGRST000', message: 'e2e: simulated database outage (must not be shown)' });
+}
+
 function json(res, status, body, headers = {}) {
 	res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
 	res.end(JSON.stringify(body));
@@ -59,7 +86,8 @@ createServer((req, res) => {
 	if (req.method === 'GET' && table === 'sessions') {
 		const now = Date.now();
 		const sessionId = q.get('session_id')?.replace(/^eq\./, '');
-		const userDid = sessionId === SESSION_ID ? USER.did : sessionId === OTHER_SESSION_ID ? OTHER.did : sessionId === BG_SESSION_ID ? BG.did : null;
+		if (sessionId === DBDOWN_SESSION_ID) return dbOutage(res);
+		const userDid = sessionId === SESSION_ID ? USER.did : sessionId === OTHER_SESSION_ID ? OTHER.did : sessionId === BG_SESSION_ID ? BG.did : sessionId === MSGFAIL_SESSION_ID ? MSGFAIL.did : null;
 		return json(res, 200, userDid
 			? [{
 				session_id: sessionId,
@@ -71,7 +99,8 @@ createServer((req, res) => {
 			: []);
 	}
 	if (req.method === 'GET' && table === 'users') {
-		const hit = [USER, OTHER, BG, FLAKY].find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
+		if (q.get('handle') === `eq.${DBDOWN_HANDLE}`) return dbOutage(res);
+		const hit = [USER, OTHER, BG, FLAKY, MSGFAIL, RLFAIL].find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
 		return json(res, 200, hit ? [hit] : []);
 	}
 	// e2e-message で始まるIDのメッセージは、テストユーザー宛ての匿名(R2画像なし)メッセージとして返す。
@@ -79,6 +108,8 @@ createServer((req, res) => {
 	// e2e-message-answered で始まるIDは回答済み(回答レコードは下の getRecord が返す)。
 	// e2e-message-answered-bg で始まるIDは、背景を設定しているアカウント宛て。
 	if (req.method === 'GET' && table === 'messages') {
+		if (q.get('creator_did') === `eq.${MSGFAIL.did}`) return dbOutage(res);
+		if (q.get('id')?.startsWith('eq.e2e-dbdown-message')) return dbOutage(res);
 		// 未読・既読タブの一覧。未回答の匿名質問を1件ずつ返す
 		if (q.get('creator_did') === `eq.${USER.did}` && q.get('answer_record_uri') === 'is.null') {
 			const isRead = q.get('is_read') === 'eq.true';
@@ -116,6 +147,13 @@ createServer((req, res) => {
 			uri: `at://${BG.did}/com.suibari.meyasuat.config/self`,
 			cid: 'bafye2econfig',
 			value: { colorTheme: 'sky', backgroundImage: { $type: 'blob', ref: { $link: 'bafkreie2ebackground' }, mimeType: 'image/jpeg', size: 1 } }
+		});
+	}
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('repo') === RLFAIL.did && q.get('collection') === 'com.suibari.meyasuat.config') {
+		return json(res, 200, {
+			uri: `at://${RLFAIL.did}/com.suibari.meyasuat.config/self`,
+			cid: 'bafye2econfig',
+			value: { requireNamedEnabled: false, notifyEnabled: false }
 		});
 	}
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('repo') === FLAKY.did && !flakyConfigFails) {
@@ -156,6 +194,7 @@ createServer((req, res) => {
 		});
 	}
 	if (req.method === 'GET' && table === 'rate_limit_log') {
+		if (q.get('creator_did') === `eq.${RLFAIL.did}`) return dbOutage(res);
 		return json(res, 200, [], { 'Content-Range': '*/0' });
 	}
 	if (req.method === 'GET') return json(res, 200, []);
