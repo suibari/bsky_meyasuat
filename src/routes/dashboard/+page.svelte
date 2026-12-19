@@ -9,6 +9,7 @@
 	import { ogImageUrl, pageShareUrl } from '$lib/utils/share.js';
 	import { env as publicEnv } from '$env/dynamic/public';
 	import { filterSpaceItems, type SentSpaceItem, type SpaceInboxItem, type SpaceInboxSession } from '$lib/client/inbox.js';
+	import { uniqueBy } from '$lib/utils/uniqueBy.js';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -222,7 +223,7 @@
 				space: null as SpaceInboxItem | null
 			}));
 			const dbRows = messages.map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
-			return [...sentRows, ...dbRows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+			return newestFirstUnique([...sentRows, ...dbRows]);
 		}
 		if (tab !== 'unread' && tab !== 'read') return messages.map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
 		const spaceRows = filterSpaceItems(spaceItems, tab).map((q) => ({
@@ -247,7 +248,14 @@
 			.filter((m) => !importedIds.has(m.id))
 			.filter((m) => !(hidePendingAnonymous && !m.questionRecordUri && !m.answerRecordUri))
 			.map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
-		return [...spaceRows, ...dbRows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+		return newestFirstUnique([...spaceRows, ...dbRows]);
+	}
+
+	// 一覧は ID をキーに並べるので、同じ ID が2件あると描画が例外で止まる(issue #18)。
+	// 受信箱(space)・公開 repo・DB のどれかに同じ ID が重なっても、新しい1件だけを残す
+	// (createdAt が同じなら受信箱の分を残す)。
+	function newestFirstUnique<T extends { id: string; createdAt: string }>(rows: T[]): T[] {
+		return uniqueBy(rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt)), (r) => r.id);
 	}
 
 	const spaceUnreadCount = $derived(filterSpaceItems(spaceItems, 'unread').length);

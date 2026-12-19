@@ -418,6 +418,30 @@ function handleMany(req, res, table, q) {
 	}
 	return false;
 }
+// 非公開の受信箱(space)を使う箱(issue #18)。config の inbox が 'space'。
+// 受信箱の中身はブラウザが読むので、E2E では tests/e2e/inboxDuplicate.spec.ts が差し替える。
+// 公開 repo には、同じ質問(同じ url)の question レコードが2件ある(送った質問タブ用)。
+const SPACE_SESSION_ID = 'e2e-session-space';
+const SPACE = {
+	...USER,
+	did: 'did:plc:e2emeyasuatspaceuser0000',
+	handle: 'e2e-space.test',
+	display_name: 'E2E受信箱重複'
+};
+const SPACE_SENT_DUP_ID = '00000000-0000-4000-8000-0000000005e1';
+const SPACE_SENT_OTHER_ID = '00000000-0000-4000-8000-0000000005e2';
+// 送った質問(公開 repo)。同じ url の question が2件(古い・新しい)と、別の質問が1件
+const spaceSentQuestion = (rkey, id, text, createdAt) => ({
+	uri: `at://${SPACE.did}/com.suibari.meyasuat.question/${rkey}`,
+	cid: `bafye2equestion${rkey}`,
+	value: { subject: OTHER.did, text, url: `${APP_URL}/u/${OTHER.handle}/m/${id}`, createdAt }
+});
+const SPACE_SENT_RECORDS = [
+	spaceSentQuestion('dupold', SPACE_SENT_DUP_ID, 'E2E送信重複: 古い質問', '2026-01-02T00:00:00.000Z'),
+	spaceSentQuestion('other', SPACE_SENT_OTHER_ID, 'E2E送信重複: 別の質問', '2026-01-01T00:00:00.000Z'),
+	spaceSentQuestion('dupnew', SPACE_SENT_DUP_ID, 'E2E送信重複: 新しい質問', '2026-01-03T00:00:00.000Z')
+];
+ALL_USERS.push(SPACE);
 
 function json(res, status, body, headers = {}) {
 	res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
@@ -461,7 +485,8 @@ createServer((req, res) => {
 			[FAIL_SESSION_ID]: FAIL.did,
 			[PART_SESSION_ID]: PART.did,
 			[PAGED_SESSION_ID]: PAGED.did,
-			[DEEP_SESSION_ID]: DEEP.did
+			[DEEP_SESSION_ID]: DEEP.did,
+			[SPACE_SESSION_ID]: SPACE.did
 		}[sessionId] ?? null;
 		return json(res, 200, userDid
 			? [{
@@ -534,6 +559,13 @@ createServer((req, res) => {
 			value: { requireNamedEnabled: false, notifyEnabled: false }
 		});
 	}
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('repo') === SPACE.did && q.get('collection') === 'com.suibari.meyasuat.config') {
+		return json(res, 200, {
+			uri: `at://${SPACE.did}/com.suibari.meyasuat.config/self`,
+			cid: 'bafye2econfig',
+			value: { inbox: 'space' }
+		});
+	}
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('repo') === FLAKY.did && !flakyConfigFails) {
 		return json(res, 200, {
 			uri: `at://${FLAKY.did}/com.suibari.meyasuat.config/self`,
@@ -577,6 +609,14 @@ createServer((req, res) => {
 				}
 			}))
 		});
+	}
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.listRecords' && q.get('repo') === SPACE.did && q.get('collection') === 'com.suibari.meyasuat.question') {
+		return json(res, 200, { records: SPACE_SENT_RECORDS });
+	}
+	// 送った質問の取り下げ確認(ライブ読み)
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('repo') === SPACE.did && q.get('collection') === 'com.suibari.meyasuat.question') {
+		const hit = SPACE_SENT_RECORDS.find((r) => r.uri.endsWith(`/${q.get('rkey')}`));
+		return hit ? json(res, 200, hit) : json(res, 400, { error: 'RecordNotFound' });
 	}
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.listRecords') {
 		// 箱主の公開 repo には回答レコードが1件ある。回答の url はアプリ自身のオリジンでないと一覧に載らない

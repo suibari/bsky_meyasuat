@@ -345,6 +345,32 @@ describe('PDSからの一覧・詳細読み取り', () => {
 			questionRecordUri: questionUri()
 		});
 	});
+
+	// issue #18: 同じ url の question レコードが2件あると、画面の keyed each が例外で止まる
+	it('送信済み一覧は同じメッセージIDのquestionレコードを1件にまとめ、新しいほうを残す', async () => {
+		const dupId = newMessageId();
+		const otherId = newMessageId();
+		const seed = (rkey: string, id: string, text: string, createdAt: string) => seedPdsRecord({
+			uri: questionUri(rkey),
+			cid: nextCid(),
+			value: { text, subject: CREATOR, url: urlFor(id), createdAt }
+		});
+		seed('dup-old', dupId, '重複・古い', '2026-01-02T00:00:00.000Z');
+		seed('other', otherId, '別の質問', '2026-01-01T00:00:00.000Z');
+		seed('dup-new', dupId, '重複・新しい', '2026-01-03T00:00:00.000Z');
+
+		const all = await getSentMessagesFromPds(env, SENDER, APP_URL, { limit: 20 });
+		expect(all.map((m) => [m.id, m.body])).toEqual([[dupId, '重複・新しい'], [otherId, '別の質問']]);
+		expect(all[0].questionRecordUri).toBe(questionUri('dup-new'));
+
+		// 重複を除いてから切り出すので、ページ送りがずれない(2ページ目に同じ ID が出ない・抜けない)
+		const page1 = await getSentMessagesFromPds(env, SENDER, APP_URL, { limit: 1, offset: 0 });
+		const page2 = await getSentMessagesFromPds(env, SENDER, APP_URL, { limit: 1, offset: 1 });
+		const page3 = await getSentMessagesFromPds(env, SENDER, APP_URL, { limit: 1, offset: 2 });
+		expect(page1.map((m) => m.id)).toEqual([dupId]);
+		expect(page2.map((m) => m.id)).toEqual([otherId]);
+		expect(page3).toEqual([]);
+	});
 });
 
 // =============================================================================

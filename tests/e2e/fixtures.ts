@@ -53,3 +53,9 @@ export const FAIL_SESSION_ID = 'e2e-session-fail';
 export const PART_SESSION_ID = 'e2e-session-part';
 export const PART_HANDLE = 'e2e-part.test';
 export const partMessageId = (n: number) => `cccccccc-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+// 非公開の受信箱(space)を使う箱(issue #18)。受信箱の中身は inboxDuplicate.spec.ts がブラウザ側で差し替える
+export const SPACE_SESSION_ID = 'e2e-session-space';
+export const SPACE_DID = 'did:plc:e2emeyasuatspaceuser0000';
+export const SPACE_HANDLE = 'e2e-space.test';
+// 送った質問(公開 repo)で、同じ url の question が2件ある質問
+export const SPACE_SENT_DUP_ID = '00000000-0000-4000-8000-0000000005e1';

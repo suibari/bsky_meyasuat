@@ -26,6 +26,7 @@ import {
 	getPdsEndpoint,
 	type DidResolver
 } from '$lib/did.js';
+import { uniqueBy } from '$lib/utils/uniqueBy.js';
 
 export const BOX_SPACE_TYPE = 'com.suibari.meyasuat.box';
 export const BOX_SPACE_KEY = 'self';
@@ -440,6 +441,11 @@ function blobCid(image: unknown): string | null {
 /**
  * 全書き手の question と、箱主の inboxState を重ねて受信箱を作る(新しい順)。
  * subject が箱主でない質問、メッセージIDの無い質問、箱主以外が書いた anonymous は捨てる。
+ *
+ * 同じメッセージ ID(同じ url)の question が2件以上あると、ダッシュボードの一覧が
+ * keyed each の例外で止まる(issue #18)。新しい順に並べたうえで、先に出た1件だけを残す
+ * (回答済み一覧の重複除去 #13 と同じく、新しいほうを残す)。createdAt が同じなら rkey の
+ * 大きいほう(TID なので後から書いたほう)を残す。未読件数もこの結果から数える。
  */
 export function buildInbox(ownerDid: string, records: BoxRecord[]): InboxQuestion[] {
 	const states = new Map<string, InboxState>();
@@ -470,7 +476,12 @@ export function buildInbox(ownerDid: string, records: BoxRecord[]): InboxQuestio
 			state: states.get(messageId) ?? {}
 		});
 	}
-	return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+	out.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || rkeyOf(b.uri).localeCompare(rkeyOf(a.uri)));
+	return uniqueBy(out, (q) => q.messageId);
+}
+
+function rkeyOf(uri: string): string {
+	return uri.slice(uri.lastIndexOf('/') + 1);
 }
 
 /** 受信箱を丸ごと読む。箱主自身の repo(匿名の取り込み分と inboxState)も含める。 */
