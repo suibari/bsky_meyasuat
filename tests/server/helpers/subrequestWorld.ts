@@ -331,6 +331,13 @@ export class SubrequestWorld {
 	}
 
 	// ---- R2 ----------------------------------------------------------------
+	private sortedKeysCache: string[] | null = null;
+	private sortedR2Keys(): string[] {
+		// 数万件の list をページごとに並べ直さないよう、書き換えるまで使い回す
+		this.sortedKeysCache ??= [...this.r2Objects.keys()].sort();
+		return this.sortedKeysCache;
+	}
+
 	private createR2() {
 		const toObject = (e: R2Entry, withBody: boolean) => {
 			const base = {
@@ -383,17 +390,19 @@ export class SubrequestWorld {
 					customMetadata: opts.customMetadata
 				};
 				this.r2Objects.set(key, entry);
+				this.sortedKeysCache = null;
 				return toObject(entry, false);
 			},
 			delete: async (keys: string | string[]) => {
 				this.record('r2', 'r2.delete');
 				for (const key of Array.isArray(keys) ? keys : [keys]) this.r2Objects.delete(key);
+				this.sortedKeysCache = null;
 			},
 			list: async (opts: { prefix?: string; cursor?: string; limit?: number } = {}) => {
 				this.record('r2', 'r2.list');
 				const prefix = opts.prefix ?? '';
 				const limit = Math.min(1000, opts.limit ?? 1000);
-				const keys = [...this.r2Objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+				const keys = this.sortedR2Keys().filter((k) => k.startsWith(prefix));
 				const start = opts.cursor ? Number(opts.cursor) : 0;
 				const page = keys.slice(start, start + limit);
 				const truncated = start + limit < keys.length;
@@ -569,6 +578,7 @@ export class SubrequestWorld {
 	}
 
 	putR2Object(key: string, size = 16, customMetadata?: Record<string, string>): void {
+		this.sortedKeysCache = null;
 		this.r2Objects.set(key, {
 			key,
 			bytes: new Uint8Array(size),

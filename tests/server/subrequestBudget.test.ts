@@ -366,18 +366,19 @@ describe('API', () => {
 		expectWithinBudget(result);
 	});
 
-	it('質問の送信(匿名・画像1枚)。R2 に画像 30,000 件: 既知の超過 #20(容量の確認が全件を list する)', async () => {
+	// 件数は境界(40)から十分に離す。通知などの別の改善で数回減っただけで「解消した」と誤判定しないように
+	it('質問の送信(匿名・画像1枚)。R2 に画像 50,000 件: 既知の超過 #20(容量の確認が全件を list する)', async () => {
 		const box = await createBox({ answers: 0 });
-		for (let i = 0; i < 30_000; i++) box.world.putR2Object(`messages/2026/01/x${i}.jpg`, 1);
+		for (let i = 0; i < 50_000; i++) box.world.putR2Object(`messages/2026/01/x${i}.jpg`, 1);
 		use(box);
 		const fd = new FormData();
 		fd.set('body', '質問です');
 		fd.set('creator_did', box.owner.did);
 		fd.set('turnstile_token', 'token');
 		fd.append('images', new File([new Uint8Array(8)], 'i.jpg', { type: 'image/jpeg' }));
-		const result = remember('送信 R2 30000', await runRequest(box.world, { method: 'POST', path: '/api/submit', body: fd, route: submitPost as any }));
+		const result = remember('送信 R2 50000', await runRequest(box.world, { method: 'POST', path: '/api/submit', body: fd, route: submitPost as any }));
 		expect(result.status).toBe(200);
-		expect(result.breakdown['route: r2.list']).toBe(30);
+		expect(result.breakdown['route: r2.list']).toBe(50);
 		expectKnownOver(result, '#20');
 	});
 

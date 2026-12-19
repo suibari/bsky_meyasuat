@@ -71,7 +71,7 @@ BUDGET_REPORT=/tmp/budget.jsonl npx vitest run tests/server/subrequestBudget.tes
 | `GET /api/og/degraded` | 保存済みの画像1000件 | 4 | 11 | 40 | 予算内 |
 | `GET /api/og/health` | 保存済みの画像5万件、ログイン中 | 42 | **50** | 42(例外) | 予算内だが余裕なし(下の 5章) |
 | `POST /api/submit` | 匿名・画像4枚・通知あり、R2 の画像3000件 | 19 | 20 | 40 | 予算内 |
-| 同上 | 画像1枚、R2 の画像3万件 | 43 | 44 | 40 | **超過 #20** |
+| 同上 | 画像1枚、R2 の画像5万件 | 63 | 64 | 40 | **超過 #20**(画像1枚の送信は list 以外が13回なので、R2 の画像が2.7万件を超えると予算40を超える) |
 | `GET /api/images/[...key]` | 画像キー100件の箱 | 2 | 9 | 40 | 予算内 |
 | `GET /api/inbox/pending-anonymous` | 未読100件 | 1 | 8 | 40 | 予算内 |
 | `DELETE /api/account` | 画像キー100件 | 107 | 114 | 40 | **超過 #20** |

@@ -90,7 +90,13 @@ export async function runRequest(world: SubrequestWorld, opts: RunOptions): Prom
 		platform,
 		locals: {} as App.Locals,
 		route: { id: null },
-		cookies: { get: (name: string) => cookies.get(name) },
+		cookies: {
+			get: (name: string) => cookies.get(name),
+			getAll: () => [...cookies].map(([name, value]) => ({ name, value })),
+			set: (name: string, value: string) => void cookies.set(name, value),
+			delete: (name: string) => void cookies.delete(name),
+			serialize: (name: string, value: string) => `${name}=${value}`
+		},
 		setHeaders: () => {},
 		getClientAddress: () => '203.0.113.1',
 		isDataRequest: false,
