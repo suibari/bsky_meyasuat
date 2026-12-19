@@ -350,14 +350,26 @@ export type ResolvedAnsweredContent = {
 };
 
 /**
+ * resolveAnsweredContent の結果(issue #15)。
+ * - ok: 表示できる
+ * - hidden: 取り下げ・回答の削除・改ざん(cid 不一致)。表示しない
+ * - unavailable: 読み取りに失敗した(429・5xx・通信エラー等)。取り下げとは扱わない。
+ *   一覧ではプレースホルダで残し、回答ページ本体・OGP では error を投げ直す
+ */
+export type AnsweredContentResult =
+	| ({ status: 'ok' } & ResolvedAnsweredContent)
+	| { status: 'hidden' }
+	| { status: 'unavailable'; error: unknown };
+
+/**
  * 回答済み一覧の表示用コンテンツをPDSから解決する（read-through）。
  * DBの body/answer はキャッシュに過ぎない。
  *
  * 【記名質問】スナップショットは使わず、常に送信者の質問レコードをライブ取得する。
- * - 404（取り下げ済み）→ 表示しない
- * - cid不一致（回答後に質問が書き換えられた＝改ざん）→ 表示しない
+ * - 404（取り下げ済み）→ hidden
+ * - cid不一致（回答後に質問が書き換えられた＝改ざん）→ hidden
  * - 一致 → ライブの内容をそのまま表示（回答時点から変わっていないことが保証される）
- * この3値判定に統一したことで、取り下げの持続的なDBフラグは不要になる。
+ * - 読み取り失敗(429・5xx・通信エラー等) → unavailable。取り下げと区別する(issue #15)
  * 取り下げも改ざんも「表示しない」という同じ結果になるため、区別して記録する意味が無い。
  *
  * 【匿名質問】送信者にrepoが無くライブ確認できないため、回答レコード自身の
@@ -367,36 +379,40 @@ export type ResolvedAnsweredContent = {
  * 同じリクエストの中で読んだばかりなので読み直さない(issue #13: 1件ごとに読むと外部 fetch の上限に当たる)。
  * 回答ページ本体・OGP など一覧の値を持たない経路では渡さず、従来どおり読み直す。
  * 記名質問のライブ取得・cid 照合は、どちらの経路でも毎回行う。
- *
- * 戻り値が null の場合、呼び出し側は一覧からこのメッセージを除外する。
  */
 export async function resolveAnsweredContent(
 	_env: Env,
 	message: Message,
 	cache?: RecordCache,
 	listedAnswer?: ListedAnswerRecord
-): Promise<ResolvedAnsweredContent | null> {
-	if (!message.answerRecordUri) return null;
+): Promise<AnsweredContentResult> {
+	if (!message.answerRecordUri) return { status: 'hidden' };
 
-	const answerRecord: PdsRecordLookupResult = listedAnswer
-		? { found: true, notFound: false, cid: listedAnswer.cid, value: listedAnswer.value }
-		: await getRecordCached(message.answerRecordUri, cache);
-	if (answerRecord.notFound) {
-		return null;
+	let answerRecord: PdsRecordLookupResult;
+	if (listedAnswer) {
+		answerRecord = { found: true, notFound: false, cid: listedAnswer.cid, value: listedAnswer.value };
+	} else {
+		try {
+			answerRecord = await getRecordCached(message.answerRecordUri, cache);
+		} catch (e) {
+			return unavailable('answer-read-failed', message.answerRecordUri, message.id, e);
+		}
 	}
-	if (!answerRecord.found || !answerRecord.value) return null;
+	if (!answerRecord.found || !answerRecord.value) return { status: 'hidden' };
 
 	const answerText = asString(answerRecord.value.answer) ?? message.answer ?? '';
 	let body: string;
 	let imageUrls: string[] = [];
 
 	if (message.senderDid && message.questionRecordUri) {
-		const question = await getRecordCached(message.questionRecordUri, cache);
-		if (question.notFound) {
-			// 取り下げ済み。
-			return null;
+		let question: PdsRecordLookupResult;
+		try {
+			question = await getRecordCached(message.questionRecordUri, cache);
+		} catch (e) {
+			return unavailable('question-read-failed', message.questionRecordUri, message.id, e);
 		}
-		if (!question.found || !question.value) return null;
+		// 取り下げ済み。
+		if (!question.found || !question.value) return { status: 'hidden' };
 
 		const questionRef = answerRecord.value.questionRef as { cid?: unknown } | undefined;
 		const pinnedCid = typeof questionRef?.cid === 'string' ? questionRef.cid : null;
@@ -407,7 +423,7 @@ export async function resolveAnsweredContent(
 				pinnedCid,
 				liveCid: question.cid
 			});
-			return null;
+			return { status: 'hidden' };
 		}
 
 		body = asString(question.value.text) ?? message.body;
@@ -422,5 +438,47 @@ export async function resolveAnsweredContent(
 		}
 	}
 
-	return { body, answer: answerText, imageUrls };
+	return { status: 'ok', body, answer: answerText, imageUrls };
+}
+
+// 読み取り失敗をログに残す。本文は出さない(URI・メッセージ ID・エラーだけ)
+function unavailable(reason: string, uri: string, messageId: string, error: unknown): AnsweredContentResult {
+	logSkippedRecord(reason, uri, {
+		messageId,
+		error: error instanceof Error ? error.message : String(error)
+	});
+	return { status: 'unavailable', error };
+}
+
+// 箱のページ・回答ページ下部の「回答済みの質問」の1件
+export type AnsweredQAItem = {
+	id: string;
+	body: string;
+	answer: string;
+	createdAt: string;
+	answeredAt: string;
+	imageUrls: string[];
+	// 読み取りに失敗した。画面は本文を出さず「この回答を読み込めませんでした」と回答ページへのリンクを出す
+	unavailable: boolean;
+};
+
+/**
+ * getAnsweredMessagesFromPds の結果を、箱のページ・回答ページ下部の一覧へ変える。
+ * 取り下げ・改ざんは除き、読み取りに失敗した1件は本文を空にしたプレースホルダで残す(issue #15)。
+ */
+export async function resolveAnsweredQAItems(
+	env: Env,
+	list: AnsweredListMessage[],
+	cache?: RecordCache
+): Promise<AnsweredQAItem[]> {
+	const items = await Promise.all(list.map(async ({ answerRecord, ...m }): Promise<AnsweredQAItem | null> => {
+		const resolved = await resolveAnsweredContent(env, m, cache, answerRecord);
+		if (resolved.status === 'hidden') return null;
+		const base = { id: m.id, createdAt: m.createdAt, answeredAt: m.answeredAt ?? '' };
+		if (resolved.status === 'unavailable') {
+			return { ...base, body: '', answer: '', imageUrls: [], unavailable: true };
+		}
+		return { ...base, body: resolved.body, answer: resolved.answer, imageUrls: resolved.imageUrls, unavailable: false };
+	}));
+	return items.filter((qa): qa is AnsweredQAItem => qa !== null);
 }

@@ -112,11 +112,11 @@ afterEach(() => {
 });
 
 describe('resolveAnsweredContent: 回答済み表示のPDS read-through', () => {
-	it('未回答メッセージは null を返す', async () => {
+	it('未回答メッセージは hidden を返す', async () => {
 		currentId = newMessageId();
 		seedMessage({ id: currentId, creatorDid: CREATOR, body: '質問', senderDid: null, answer: null });
 
-		await expect(resolveAnsweredContent(env, getStoredMessage(currentId)!)).resolves.toBeNull();
+		await expect(resolveAnsweredContent(env, getStoredMessage(currentId)!)).resolves.toEqual({ status: 'hidden' });
 	});
 
 	it('匿名の回答済みメッセージは回答PDSレコードの本文と画像を正として使い、DBを書き換えない', async () => {
@@ -139,6 +139,7 @@ describe('resolveAnsweredContent: 回答済み表示のPDS read-through', () => 
 		const resolved = await resolveAnsweredContent(env, getStoredMessage(currentId)!);
 
 		expect(resolved).toEqual({
+			status: 'ok',
 			body: 'PDSの質問',
 			answer: 'PDSの回答',
 			imageUrls: [`https://cdn.bsky.app/img/feed_fullsize/plain/${CREATOR}/bafkreianswerimage@jpeg`]
@@ -168,7 +169,7 @@ describe('resolveAnsweredContent: 回答済み表示のPDS read-through', () => 
 		expect(resolved).toMatchObject({ body: 'ライブの質問内容', answer: '記名への回答' });
 	});
 
-	it('記名質問が取り下げ済み、または回答後に書き換え済みなら null を返す', async () => {
+	it('記名質問が取り下げ済み、または回答後に書き換え済みなら hidden を返す', async () => {
 		const withdrawnId = newMessageId();
 		currentId = withdrawnId;
 		seedMessage({
@@ -183,7 +184,7 @@ describe('resolveAnsweredContent: 回答済み表示のPDS read-through', () => 
 		});
 		seedAnswerRecord('回答', '記名の質問', nextCid(), { named: true });
 
-		await expect(resolveAnsweredContent(env, getStoredMessage(withdrawnId)!)).resolves.toBeNull();
+		await expect(resolveAnsweredContent(env, getStoredMessage(withdrawnId)!)).resolves.toEqual({ status: 'hidden' });
 
 		const tamperedId = newMessageId();
 		currentId = tamperedId;
@@ -202,7 +203,7 @@ describe('resolveAnsweredContent: 回答済み表示のPDS read-through', () => 
 		seedAnswerRecord('回答', '記名の質問', nextCid(), { named: true, questionRefCid: qCid });
 		tamperRecord(questionUri(), { value: { text: '改ざんされた質問' }, cid: nextCid() });
 
-		await expect(resolveAnsweredContent(env, getStoredMessage(tamperedId)!)).resolves.toBeNull();
+		await expect(resolveAnsweredContent(env, getStoredMessage(tamperedId)!)).resolves.toEqual({ status: 'hidden' });
 		expect(tamperReasonLogged('question-edited-after-answered')).toBe(true);
 	});
 });
@@ -408,7 +409,7 @@ describe('issue #13: 一覧の外部 fetch の回数', () => {
 		const list = await getAnsweredMessagesFromPds(env, CREATOR, APP_URL, { limit: 20 });
 		const resolved = await resolveList(list);
 
-		expect(resolved.every((r) => r !== null)).toBe(true);
+		expect(resolved.every((r) => r.status === 'ok')).toBe(true);
 		expect(getRecordCallsFor(ANSWER_COLLECTION)).toBe(0);
 		// 表示20件のうち記名は10件。その質問レコードだけを読む
 		expect(getRecordCallsFor(QUESTION_COLLECTION)).toBe(10);
@@ -440,12 +441,12 @@ describe('issue #13: 一覧の外部 fetch の回数', () => {
 		tamperRecord(questionUri('q0'), { value: { text: '書き換えた質問' }, cid: nextCid() });
 		let resolved = await resolveList(list);
 		expect(resolved[0]).toMatchObject({ body: '匿名の質問1' });
-		expect(resolved[1]).toBeNull();
+		expect(resolved[1]).toEqual({ status: 'hidden' });
 		expect(tamperReasonLogged('question-edited-after-answered')).toBe(true);
 
 		removeRecord(questionUri('q0'));
 		resolved = await resolveList(list);
-		expect(resolved[1]).toBeNull();
+		expect(resolved[1]).toEqual({ status: 'hidden' });
 	});
 
 	it('一覧の値を持たない経路(回答ページ本体・OGP)では、従来どおり回答レコードを読み直す', async () => {
@@ -458,7 +459,7 @@ describe('issue #13: 一覧の外部 fetch の回数', () => {
 
 		// 回答を消したら(一覧の値を持たない経路では)表示しない
 		removeRecord(answerUri('a0'));
-		await expect(resolveAnsweredContent(env, message!)).resolves.toBeNull();
+		await expect(resolveAnsweredContent(env, message!)).resolves.toEqual({ status: 'hidden' });
 	});
 
 	it('DB に行が残っている回答は、まとめて引いた行の既読・画像を使う', async () => {

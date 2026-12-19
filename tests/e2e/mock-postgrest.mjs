@@ -167,7 +167,62 @@ const FAIL = {
 	display_name: 'E2E一覧失敗'
 };
 
-const ALL_USERS = [USER, OTHER, BG, FLAKY, MSGFAIL, RLFAIL, DUP, MANY, MANY_RECIPIENT, ...MANY_SENDERS, FAIL];
+// 回答3件のうち1件の質問の読み取りが 429 になる箱(issue #15: 1件の失敗で一覧全体を落とさない)。
+// 新しい順に part-a1(記名・質問の読み取りが 429)、part-a2(匿名)、part-a3(記名・読める)。送信者は USER
+const PART_SESSION_ID = 'e2e-session-part';
+const PART = {
+	...USER,
+	did: 'did:plc:e2emeyasuatpartuser00000',
+	handle: 'e2e-part.test',
+	display_name: 'E2E一部失敗'
+};
+const partMessageId = (n) => `cccccccc-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+const PART_RECORDS = new Map();
+const PART_FAILING_QUESTION = `at://${USER.did}/${QUESTION}/part-q1`;
+for (const n of [1, 2, 3]) {
+	const url = `${APP_URL}/u/${PART.handle}/m/${partMessageId(n)}`;
+	const createdAt = `2026-12-0${4 - n}T00:00:00.000Z`;
+	const named = n !== 2;
+	const questionUri = `at://${USER.did}/${QUESTION}/part-q${n}`;
+	if (named) PART_RECORDS.set(questionUri, { cid: `bafye2epartq${n}`, value: { text: `E2E一部失敗: 記名の質問${n}`, subject: PART.did, url, createdAt } });
+	PART_RECORDS.set(`at://${PART.did}/${ANSWER}/part-a${n}`, {
+		cid: `bafye2eparta${n}`,
+		value: {
+			question: named ? `E2E一部失敗: 回答時点の質問${n}` : `E2E一部失敗: 匿名の質問${n}`,
+			answer: `E2E一部失敗: 回答${n}`,
+			...(named ? { subject: USER.did, questionRef: { uri: questionUri, cid: `bafye2epartq${n}` } } : {}),
+			url,
+			createdAt
+		}
+	});
+}
+PART_RECORDS.set(`at://${PART.did}/com.suibari.meyasuat.config/self`, { cid: 'bafye2epartconfig', value: {} });
+
+function handlePart(req, res, table, q) {
+	if (req.method !== 'GET') return false;
+	if (table === 'xrpc/com.atproto.repo.getRecord') {
+		const uri = `at://${q.get('repo')}/${q.get('collection')}/${q.get('rkey')}`;
+		if (uri === PART_FAILING_QUESTION) {
+			json(res, 429, { error: 'RateLimitExceeded', message: 'e2e: simulated rate limit' });
+			return true;
+		}
+		const hit = PART_RECORDS.get(uri);
+		if (!hit) return false;
+		json(res, 200, { uri, cid: hit.cid, value: hit.value });
+		return true;
+	}
+	if (table === 'xrpc/com.atproto.repo.listRecords' && q.get('repo') === PART.did) {
+		const prefix = `at://${PART.did}/${q.get('collection')}/`;
+		const records = [...PART_RECORDS.entries()]
+			.filter(([uri]) => uri.startsWith(prefix))
+			.map(([uri, { cid, value }]) => ({ uri, cid, value }));
+		json(res, 200, { records });
+		return true;
+	}
+	return false;
+}
+
+const ALL_USERS = [USER, OTHER, BG, FLAKY, MSGFAIL, RLFAIL, DUP, MANY, MANY_RECIPIENT, ...MANY_SENDERS, FAIL, PART];
 
 // PostgREST の in フィルタ(値はダブルクォートで囲まれている)
 function parseIn(value) {
@@ -232,6 +287,7 @@ createServer((req, res) => {
 	}
 	countManyRequest(req, url);
 	if (handleMany(req, res, table, q)) return;
+	if (handlePart(req, res, table, q)) return;
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.listRecords' && q.get('repo') === FAIL.did) {
 		return json(res, 400, { error: 'InvalidRequest', message: 'Could not find repo' });
 	}
@@ -247,7 +303,8 @@ createServer((req, res) => {
 			[MSGFAIL_SESSION_ID]: MSGFAIL.did,
 			[DUP_SESSION_ID]: DUP.did,
 			[MANY_SESSION_ID]: MANY.did,
-			[FAIL_SESSION_ID]: FAIL.did
+			[FAIL_SESSION_ID]: FAIL.did,
+			[PART_SESSION_ID]: PART.did
 		}[sessionId] ?? null;
 		return json(res, 200, userDid
 			? [{

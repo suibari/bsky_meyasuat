@@ -10,6 +10,7 @@
 		createdAt: string;
 		answeredAt: string;
 		imageUrls: string[];
+		unavailable?: boolean;
 	};
 
 	let {
@@ -42,6 +43,7 @@
 					{creator}
 					{creatorHref}
 					truncateLength={80}
+					unavailable={item.unavailable ?? false}
 				/>
 			{/each}
 		</div>

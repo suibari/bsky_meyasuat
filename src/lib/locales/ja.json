@@ -184,6 +184,7 @@
 	"message.answer_error.too_long": "10000文字以内で入力してください",
 	"message.answer_error.server": "サーバーエラーが発生しました",
 	"message.answered_at": "{date} に回答",
+	"message.unavailable": "この回答を読み込めませんでした",
 	"message.images_expired": "画像は保持期間（90日）経過により削除されました。",
 	"message.no_answer_yet": "まだ回答されていません",
 	"message.share_button": "シェアする",
