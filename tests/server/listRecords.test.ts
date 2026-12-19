@@ -1,5 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest';
-import { listRecordsByRepo } from '../../src/lib/server/atproto.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { listRecordsByRepo, listRecordsUntil } from '../../src/lib/server/atproto.js';
 
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
 
@@ -46,4 +46,32 @@ it('一時的な 5xx は一度だけやり直し、続くなら失敗にする',
 	fetchMock.mockImplementation(async () => failure());
 	await expect(listRecordsByRepo('did:x', 'c', 30)).rejects.toThrow('500');
 	expect(fetchMock).toHaveBeenCalledTimes(4);
+});
+
+describe('listRecordsUntil(一覧のページ送り, issue #26)', () => {
+	it('100件を超えても、足りるまで続きのページを読む', async () => {
+		const fetchMock = mockPds(500);
+		const records = await listRecordsUntil('did:x', 'c', 1000, (all) => all.length >= 140);
+		expect(records).toHaveLength(200);
+		expect(records.map((r) => r.value.n)).toEqual(Array.from({ length: 200 }, (_, i) => i));
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
+	it('短いページが来たら最後とみなし、そのページも enough に渡す', async () => {
+		const fetchMock = mockPds(130);
+		const seen: number[] = [];
+		const records = await listRecordsUntil('did:x', 'c', 1000, (all) => {
+			seen.push(all.length);
+			return false;
+		});
+		expect(records).toHaveLength(130);
+		expect(seen).toEqual([100, 130]);
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
+	it('maxRecords で頭打ちにする', async () => {
+		const fetchMock = mockPds(5000);
+		expect(await listRecordsUntil('did:x', 'c', 1000, () => false)).toHaveLength(1000);
+		expect(fetchMock).toHaveBeenCalledTimes(10);
+	});
 });

@@ -222,7 +222,155 @@ function handlePart(req, res, table, q) {
 	return false;
 }
 
-const ALL_USERS = [USER, OTHER, BG, FLAKY, MSGFAIL, RLFAIL, DUP, MANY, MANY_RECIPIENT, ...MANY_SENDERS, FAIL, PART];
+// 回答・送った質問がそれぞれ100件を超えるアカウント(issue #26: ページ送りで最後まで辿れること)。
+// 新しい順に並べたとき、どちらも5件目(i = PAGED_COUNT - 5)は取り下げ済みの記名質問なので一覧から外れる。
+const PAGED_SESSION_ID = 'e2e-session-paged';
+const PAGED = {
+	...USER,
+	did: 'did:plc:e2emeyasuatpageduser0000',
+	handle: 'e2e-paged.test',
+	display_name: 'E2E回答たくさん'
+};
+const PAGED_COUNT = 105;
+const PAGED_WITHDRAWN = PAGED_COUNT - 5;
+const pad = (n, width) => String(n).padStart(width, '0');
+const pagedTime = (i) => new Date(Date.parse('2026-02-01T00:00:00.000Z') + i * 3_600_000).toISOString();
+// i が大きいほど新しい。listRecords は本物の PDS と同じく rkey(TID)の新しい順で返す
+const pagedAnswers = Array.from({ length: PAGED_COUNT }, (_, i) => ({
+	uri: `at://${PAGED.did}/com.suibari.meyasuat.answer/3paged${pad(i, 6)}`,
+	cid: `bafye2epagedanswer${i}`,
+	value: {
+		question: `質問 #${i + 1}`,
+		answer: `回答 #${i + 1}`,
+		url: `${APP_URL}/u/${PAGED.handle}/m/00000000-0000-4000-8000-${pad(i, 12)}`,
+		createdAt: pagedTime(i),
+		...(i === PAGED_WITHDRAWN
+			? { subject: OTHER.did, questionRef: { uri: `at://${OTHER.did}/com.suibari.meyasuat.question/paged-withdrawn`, cid: 'bafye2ewithdrawn' } }
+			: {})
+	}
+})).reverse();
+const pagedSent = Array.from({ length: PAGED_COUNT }, (_, i) => ({
+	uri: `at://${PAGED.did}/com.suibari.meyasuat.question/${i === PAGED_WITHDRAWN ? 'paged-withdrawn' : `3paged${pad(i, 6)}`}`,
+	cid: `bafye2epagedquestion${i}`,
+	value: {
+		text: `送った質問 #${i + 1}`,
+		subject: USER.did,
+		url: `${APP_URL}/u/${USER.handle}/m/00000000-0000-4000-9000-${pad(i, 12)}`,
+		createdAt: pagedTime(i)
+	}
+})).reverse();
+
+function handlePaged(req, res, table, q) {
+	if (req.method !== 'GET') return false;
+	if (table === 'xrpc/com.atproto.repo.getRecord') {
+		// 取り下げ済みの記名質問
+		if (q.get('rkey') === 'paged-withdrawn') {
+			json(res, 400, { error: 'RecordNotFound', message: 'Could not locate record' });
+			return true;
+		}
+		if (q.get('repo') !== PAGED.did || q.get('collection') === 'com.suibari.meyasuat.config') return false;
+		const uri = `at://${PAGED.did}/${q.get('collection')}/${q.get('rkey')}`;
+		const hit = [...pagedAnswers, ...pagedSent].find((r) => r.uri === uri);
+		if (hit) json(res, 200, hit);
+		else json(res, 400, { error: 'RecordNotFound' });
+		return true;
+	}
+	if (table === 'xrpc/com.atproto.repo.listRecords' && q.get('repo') === PAGED.did) {
+		const collection = q.get('collection');
+		const records = collection === 'com.suibari.meyasuat.answer' ? pagedAnswers : collection === 'com.suibari.meyasuat.question' ? pagedSent : [];
+		// limit・cursor を本物と同じく扱う(cursor はここでは読んだ件数)
+		const start = Number(q.get('cursor') ?? 0);
+		const page = records.slice(start, start + Number(q.get('limit') ?? 50));
+		json(res, 200, { records: page, ...(page.length > 0 ? { cursor: String(start + page.length) } : {}) });
+		return true;
+	}
+	return false;
+}
+
+// 回答・送った質問がそれぞれ1100件あり、どれも記名(送信者20人)の箱(issue #26)。
+// 深いページで listRecords が上限(1000件=10回)まで辿っても、1回の表示の外部 fetch が上限50に収まることを数える。
+const DEEP_SESSION_ID = 'e2e-session-deep';
+const DEEP = {
+	...USER,
+	did: 'did:plc:e2emeyasuatdeepuser00000',
+	handle: 'e2e-deep.test',
+	display_name: 'E2E回答とても多い'
+};
+const DEEP_COUNT = 1100;
+const DEEP_SENDERS = Array.from({ length: 20 }, (_, i) => ({
+	...USER,
+	did: `did:plc:e2emeyasuatdeepsend${pad(i, 5)}`,
+	handle: `e2e-deep-sender${i}.test`,
+	display_name: `E2E深い送信者${i}`
+}));
+const DEEP_TAGS = ['e2emeyasuatdeep', 'e2e-deep', 'dddddddd', DEEP_SESSION_ID];
+const DEEP_RECORDS = new Map();
+const deepAnswers = [];
+const deepSent = [];
+for (let i = 0; i < DEEP_COUNT; i++) {
+	const sender = DEEP_SENDERS[i % DEEP_SENDERS.length];
+	const questionUri = `at://${sender.did}/com.suibari.meyasuat.question/deepq${pad(i, 6)}`;
+	const questionCid = `bafye2edeepq${i}`;
+	DEEP_RECORDS.set(questionUri, { cid: questionCid, value: { text: `深い質問 #${i + 1}`, subject: DEEP.did, url: `${APP_URL}/u/${DEEP.handle}/m/dddddddd-0000-4000-8000-${pad(i, 12)}`, createdAt: pagedTime(i) } });
+	deepAnswers.push({
+		uri: `at://${DEEP.did}/com.suibari.meyasuat.answer/3deep${pad(i, 6)}`,
+		cid: `bafye2edeepa${i}`,
+		value: {
+			question: `深い質問 #${i + 1}`,
+			answer: `深い回答 #${i + 1}`,
+			subject: sender.did,
+			questionRef: { uri: questionUri, cid: questionCid },
+			url: `${APP_URL}/u/${DEEP.handle}/m/dddddddd-0000-4000-8000-${pad(i, 12)}`,
+			createdAt: pagedTime(i)
+		}
+	});
+	const sentUri = `at://${DEEP.did}/com.suibari.meyasuat.question/3deeps${pad(i, 6)}`;
+	const sent = {
+		uri: sentUri,
+		cid: `bafye2edeeps${i}`,
+		value: { text: `深い送った質問 #${i + 1}`, subject: sender.did, url: `${APP_URL}/u/${sender.handle}/m/dddddddd-0000-4000-9000-${pad(i, 12)}`, createdAt: pagedTime(i) }
+	};
+	deepSent.push(sent);
+	DEEP_RECORDS.set(sentUri, { cid: sent.cid, value: sent.value });
+}
+for (const r of deepAnswers) DEEP_RECORDS.set(r.uri, { cid: r.cid, value: r.value });
+deepAnswers.reverse();
+deepSent.reverse();
+
+let deepCounts = {};
+function countDeepRequest(req, url) {
+	const decoded = decodeURIComponent(req.url);
+	if (!DEEP_TAGS.some((tag) => decoded.includes(tag))) return;
+	const table = url.pathname.slice(1);
+	const kind = table.startsWith('xrpc/com.atproto.repo.getRecord')
+		? `getRecord ${url.searchParams.get('collection')?.split('.').pop()}`
+		: table.startsWith('xrpc/')
+			? table.split('.').pop()
+			: `${req.method} ${table}`;
+	deepCounts[kind] = (deepCounts[kind] ?? 0) + 1;
+}
+
+function handleDeep(req, res, table, q) {
+	if (req.method !== 'GET') return false;
+	if (table === 'xrpc/com.atproto.repo.getRecord') {
+		const uri = `at://${q.get('repo')}/${q.get('collection')}/${q.get('rkey')}`;
+		const hit = DEEP_RECORDS.get(uri);
+		if (!hit) return false;
+		json(res, 200, { uri, cid: hit.cid, value: hit.value });
+		return true;
+	}
+	if (table === 'xrpc/com.atproto.repo.listRecords' && q.get('repo') === DEEP.did) {
+		const collection = q.get('collection');
+		const records = collection === 'com.suibari.meyasuat.answer' ? deepAnswers : collection === 'com.suibari.meyasuat.question' ? deepSent : [];
+		const start = Number(q.get('cursor') ?? 0);
+		const page = records.slice(start, start + Number(q.get('limit') ?? 50));
+		json(res, 200, { records: page, ...(page.length > 0 ? { cursor: String(start + page.length) } : {}) });
+		return true;
+	}
+	return false;
+}
+
+const ALL_USERS = [USER, OTHER, BG, FLAKY, MSGFAIL, RLFAIL, DUP, MANY, MANY_RECIPIENT, ...MANY_SENDERS, FAIL, PART, PAGED, DEEP, ...DEEP_SENDERS];
 
 // PostgREST の in フィルタ(値はダブルクォートで囲まれている)
 function parseIn(value) {
@@ -285,9 +433,16 @@ createServer((req, res) => {
 		if (req.method === 'POST') manyCounts = {};
 		return json(res, 200, manyCounts);
 	}
+	if (table === 'test/deep-counts') {
+		if (req.method === 'POST') deepCounts = {};
+		return json(res, 200, deepCounts);
+	}
 	countManyRequest(req, url);
+	countDeepRequest(req, url);
 	if (handleMany(req, res, table, q)) return;
 	if (handlePart(req, res, table, q)) return;
+	if (handlePaged(req, res, table, q)) return;
+	if (handleDeep(req, res, table, q)) return;
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.listRecords' && q.get('repo') === FAIL.did) {
 		return json(res, 400, { error: 'InvalidRequest', message: 'Could not find repo' });
 	}
@@ -304,7 +459,9 @@ createServer((req, res) => {
 			[DUP_SESSION_ID]: DUP.did,
 			[MANY_SESSION_ID]: MANY.did,
 			[FAIL_SESSION_ID]: FAIL.did,
-			[PART_SESSION_ID]: PART.did
+			[PART_SESSION_ID]: PART.did,
+			[PAGED_SESSION_ID]: PAGED.did,
+			[DEEP_SESSION_ID]: DEEP.did
 		}[sessionId] ?? null;
 		return json(res, 200, userDid
 			? [{

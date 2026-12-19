@@ -28,6 +28,7 @@
 import {
 	getRecordByAtUri,
 	listRecordsByRepo,
+	listRecordsUntil,
 	parseAtUri,
 	type PdsListedRecord,
 	type PdsRecordLookupResult
@@ -200,12 +201,56 @@ function messageFromAnswerRecord(rec: PdsListedRecord, stored: Message | null, a
 	};
 }
 
-function sortByCreatedAtDesc(records: PdsListedRecord[]): PdsListedRecord[] {
-	return records.sort((a, b) => {
-		const at = asString(a.value.createdAt) ?? '';
-		const bt = asString(b.value.createdAt) ?? '';
-		return bt.localeCompare(at);
+// 一覧のページ送り(issue #26)。
+// 表示に要る件数(offset + limit)に加えて、この件数だけ余分に読む。listRecords は rkey(TID)の新しい順、
+// 画面は createdAt の新しい順なので、両者が少しずれていても、境目のレコードがページをまたいで
+// 重複・欠落しないようにする余裕。不正なレコード(URL から ID が取れない等)・重複は数に入れないので、
+// それらがいくつ混ざっても有効な件数が足りるまで読み進める。
+export const LIST_ORDER_MARGIN = 20;
+// 一覧1回の表示で listRecords を辿るレコード数の上限。listRecords は1回100件なので最大10回。
+// 深いページほど外部 fetch(Workers のサブリクエスト)が増えるため頭打ちにする(#13)。
+// 回答ページ本体の getAnsweredMessageFromPdsById と同じ値。
+export const LIST_SCAN_LIMIT = 1000;
+
+type ListItem = { id: string; createdAt: string };
+
+/**
+ * 新しい順の一覧から offset 件目以降の limit 件を切り出す。
+ * parse が null を返すレコード(不正・除外対象)は数えない。同じ ID が複数あれば新しい方の1件だけを残し、
+ * 重複を除いてから数える(ページ送りがずれないように)。DB は引かない(表示分だけを呼び出し側で引く)。
+ */
+async function listPageFromPds<T extends ListItem>(
+	repoDid: string,
+	collection: string,
+	offset: number,
+	limit: number,
+	parse: (rec: PdsListedRecord) => T | null
+): Promise<T[]> {
+	const needed = offset + limit + LIST_ORDER_MARGIN;
+	const parsed: T[] = [];
+	const ids = new Set<string>();
+	let seen = 0;
+	await listRecordsUntil(repoDid, collection, LIST_SCAN_LIMIT, (records) => {
+		for (; seen < records.length; seen++) {
+			const item = parse(records[seen]!);
+			if (!item) continue;
+			parsed.push(item);
+			ids.add(item.id);
+		}
+		return ids.size >= needed;
 	});
+
+	parsed.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+	// 同じ質問への回答レコードが複数ある(回答の記録をやり直した等)と、一覧に同じ ID が並び、
+	// 画面の keyed each が例外で止まる。新しい順に並べてあるので、先に出た1件だけを残す。
+	const unique: T[] = [];
+	ids.clear();
+	for (const item of parsed) {
+		if (ids.has(item.id)) continue;
+		ids.add(item.id);
+		unique.push(item);
+	}
+	return unique.slice(offset, offset + limit);
 }
 
 /**
@@ -221,28 +266,18 @@ export async function getAnsweredMessagesFromPds(
 	opts: { limit?: number; offset?: number; excludeId?: string } = {}
 ): Promise<AnsweredListMessage[]> {
 	const { limit = 10, offset = 0, excludeId } = opts;
-	const fetchLimit = Math.min(100, Math.max(limit + offset + 20, limit));
-	const records = sortByCreatedAtDesc(await listRecordsByRepo(creatorDid, 'com.suibari.meyasuat.answer', fetchLimit));
-
-	// 同じ質問への回答レコードが複数ある(回答の記録をやり直した等)と、一覧に同じ ID が並び、
-	// 画面の keyed each が例外で止まる。新しい順に並べてあるので、先に出た1件だけを残す。
-	// 重複を除いてから件数を数える(ページ送りがずれないように)。
-	const seen = new Set<string>();
-	const candidates: PdsListedRecord[] = [];
-	for (const rec of records) {
+	const page = await listPageFromPds(creatorDid, 'com.suibari.meyasuat.answer', offset, limit, (rec) => {
 		const message = messageFromAnswerRecord(rec, null, appUrl);
-		if (!message || message.id === excludeId || seen.has(message.id)) continue;
-		seen.add(message.id);
-		candidates.push(rec);
-	}
-	const page = candidates.slice(offset, offset + limit);
+		if (!message || message.id === excludeId) return null;
+		// 並び順は回答レコードの createdAt(answeredAt)。DB の createdAt は表示分を引いた後で入れる
+		return { rec, id: message.id, createdAt: message.answeredAt ?? '' };
+	});
 	if (page.length === 0) return [];
 
-	const ids = page.map((rec) => parseMessageIdFromUrl(asString(rec.value.url), appUrl)!);
-	const stored = await getMessagesByIds(env, ids);
+	const stored = await getMessagesByIds(env, page.map((item) => item.id));
 	const out: AnsweredListMessage[] = [];
-	for (const [i, rec] of page.entries()) {
-		const message = messageFromAnswerRecord(rec, stored.get(ids[i]) ?? null, appUrl);
+	for (const { rec, id } of page) {
+		const message = messageFromAnswerRecord(rec, stored.get(id) ?? null, appUrl);
 		if (message) out.push({ ...message, answerRecord: { cid: rec.cid, value: rec.value } });
 	}
 	return out;
@@ -274,16 +309,13 @@ export async function getSentMessagesFromPds(
 	opts: { limit?: number; offset?: number } = {}
 ): Promise<Message[]> {
 	const { limit = 20, offset = 0 } = opts;
-	const fetchLimit = Math.min(100, Math.max(limit + offset + 20, limit));
-	const records = sortByCreatedAtDesc(await listRecordsByRepo(senderDid, 'com.suibari.meyasuat.question', fetchLimit));
-	const parsed: Message[] = [];
-	for (const rec of records) {
+	const page = await listPageFromPds(senderDid, 'com.suibari.meyasuat.question', offset, limit, (rec): Message | null => {
 		const text = asString(rec.value.text);
 		const subjectDid = asDid(rec.value.subject);
 		const createdAt = asString(rec.value.createdAt);
 		const messageId = parseMessageIdFromUrl(asString(rec.value.url), appUrl);
-		if (!text || !subjectDid || !createdAt || !messageId) continue;
-		parsed.push({
+		if (!text || !subjectDid || !createdAt || !messageId) return null;
+		return {
 			id: messageId,
 			creatorDid: subjectDid,
 			body: text,
@@ -295,9 +327,8 @@ export async function getSentMessagesFromPds(
 			senderDid,
 			questionRecordUri: rec.uri,
 			answerRecordUri: null
-		});
-	}
-	const page = parsed.slice(offset, offset + limit);
+		};
+	});
 	if (page.length === 0) return [];
 
 	const stored = await getMessagesByIds(env, page.map((m) => m.id));

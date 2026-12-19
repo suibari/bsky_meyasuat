@@ -27,12 +27,19 @@ export const load: PageServerLoad = async ({ params, platform, url }) => {
 	const page = Math.max(0, parseInt(url.searchParams.get('page') ?? '0', 10));
 	const cache = createRecordCache();
 
+	const limit = 10;
+	// 次のページがあるか。取り下げ・改ざんで表示から外した分があってもページ送りが止まらないよう、
+	// 外す前の件数で決める(issue #26)
+	let rawCount = 0;
 	const answeredQA = (async () => {
 		if (!env) return [];
-		const answeredMessages = await getAnsweredMessagesFromPds(env, user.did, appUrl, { limit: 10, offset: page * 10 });
+		const answeredMessages = await getAnsweredMessagesFromPds(env, user.did, appUrl, { limit, offset: page * limit });
+		rawCount = answeredMessages.length;
 		// 回答レコードは一覧で読んだ値を使い、読み直さない(issue #13)。読めなかった1件はプレースホルダで残す(issue #15)
 		return resolveAnsweredQAItems(env, answeredMessages, cache);
 	})();
+
+	const answeredHasNextPage: Promise<boolean> = answeredQA.then(() => rawCount === limit, () => false);
 
 	return {
 		creator: {
@@ -50,6 +57,7 @@ export const load: PageServerLoad = async ({ params, platform, url }) => {
 		turnstileSiteKey,
 		turnstileEnabled,
 		answeredQA,
+		answeredHasNextPage,
 		page
 	};
 };
