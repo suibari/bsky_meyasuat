@@ -61,8 +61,8 @@ export async function submitAnswer<A extends AnswerRepoAgent>(
 	msg: { id: string; createdAt?: string | null },
 	answerText: string
 ): Promise<AnswerOutcome> {
-	// deps.fetch(...) の形で呼ぶと this が deps になり、ブラウザのネイティブの fetch は Illegal invocation で失敗する。
-	// 取り出してから呼ぶ(開発サーバーでは SvelteKit が window.fetch を包むので気づけない)
+	// deps.fetch(...) の形で呼ぶと this が deps になり、ブラウザの fetch は Illegal invocation で失敗する
+	// (E2E で確認。開発サーバーのダッシュボードからの呼び出しでは再現しなかった)。取り出してから呼ぶ
 	const doFetch = deps.fetch;
 
 	// 1. 回答できる質問か
