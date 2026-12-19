@@ -1,4 +1,4 @@
-import { getRecordByAtUri, parseAtUri } from './atproto.js';
+import { getRecordFromRepoServer, parseAtUri } from './atproto.js';
 import { extractCid } from './messageImages.js';
 
 export type User = {
@@ -128,7 +128,7 @@ async function getConfigByDid(
 	fallback: PdsConfigFields
 ): Promise<PdsConfigFields & { configReadFailed?: boolean }> {
 	try {
-		const record = await getRecordByAtUri(`at://${did}/com.suibari.meyasuat.config/self`);
+		const record = await getRecordFromRepoServer(`at://${did}/com.suibari.meyasuat.config/self`);
 		if (!record.found || !record.value) return fallback;
 		return {
 			notifyEnabled: readBoolean(record.value.notifyEnabled, fallback.notifyEnabled),

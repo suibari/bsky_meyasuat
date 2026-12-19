@@ -1,4 +1,5 @@
 import { atprotoServiceUrl, plcUrl } from './atprotoConfig.js';
+import { createDidResolver, getPdsEndpoint } from '$lib/did.js';
 
 export async function resolveHandle(handle: string): Promise<{ did: string } | null> {
 	try {
@@ -140,19 +141,57 @@ async function fetchWithRetry(url: string): Promise<Response> {
 	return fetch(url);
 }
 
-export async function getRecordByAtUri(uri: string): Promise<PdsRecordLookupResult> {
-	const parsed = parseAtUri(uri);
-	if (!parsed) {
-		return { found: false, notFound: true };
-	}
+// bsky.social のアカウントが実際に置かれているサーバー。これらは従来どおり bsky.social 経由で読む
+function isBskyHostedPds(endpoint: URL): boolean {
+	return endpoint.hostname === 'bsky.social' || endpoint.hostname.endsWith('.bsky.network');
+}
 
+function parsePdsEndpoint(endpoint: string): URL | null {
+	try {
+		const url = new URL(endpoint);
+		if (url.protocol === 'https:') return url;
+		// 開発用のローカルの PDS(scripts/spaces-devnet・E2E のモック)だけ http を許す
+		if (url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1')) return url;
+	} catch {
+		// 下で null
+	}
+	return null;
+}
+
+const PDS_ENDPOINT_TTL_MS = 10 * 60 * 1000;
+const pdsEndpointCache = new Map<string, { url: string; expiresAt: number }>();
+
+export function clearPdsEndpointCache(): void {
+	pdsEndpointCache.clear();
+}
+
+// リポジトリの持ち主の DID ドキュメントから、レコードを読みに行くサーバーを決める。
+// bsky.social のアカウントは従来どおり atprotoServiceUrl()、それ以外は DID ドキュメントの PDS へ直接行く。
+// DID ドキュメントを読めなかったときは null(呼び出し側が扱いを決める)。
+export async function resolveRepoReadServiceUrl(did: string): Promise<string | null> {
+	const cached = pdsEndpointCache.get(did);
+	if (cached && cached.expiresAt > Date.now()) return cached.url;
+
+	const doc = await createDidResolver(plcUrl())(did);
+	const raw = doc ? getPdsEndpoint(doc, did) : null;
+	const endpoint = raw ? parsePdsEndpoint(raw) : null;
+	if (!endpoint) return null;
+
+	const url = isBskyHostedPds(endpoint) ? atprotoServiceUrl() : endpoint.origin;
+	pdsEndpointCache.set(did, { url, expiresAt: Date.now() + PDS_ENDPOINT_TTL_MS });
+	return url;
+}
+
+export class RepoServerUnresolvedError extends Error {}
+
+async function lookupRecord(serviceUrl: string, parsed: ParsedAtUri): Promise<PdsRecordLookupResult> {
 	const query = new URLSearchParams({
 		repo: parsed.repo,
 		collection: parsed.collection,
 		rkey: parsed.rkey
 	});
 
-	const res = await fetchWithRetry(`${atprotoServiceUrl()}/xrpc/com.atproto.repo.getRecord?${query.toString()}`);
+	const res = await fetchWithRetry(`${serviceUrl}/xrpc/com.atproto.repo.getRecord?${query.toString()}`);
 
 	if (res.ok) {
 		const data = await res.json() as { cid?: string; value?: Record<string, unknown> };
@@ -172,6 +211,35 @@ export async function getRecordByAtUri(uri: string): Promise<PdsRecordLookupResu
 	}
 
 	throw new Error(`getRecordByAtUri failed: ${res.status}`);
+}
+
+export async function getRecordByAtUri(uri: string): Promise<PdsRecordLookupResult> {
+	const parsed = parseAtUri(uri);
+	if (!parsed) {
+		return { found: false, notFound: true };
+	}
+	return lookupRecord(atprotoServiceUrl(), parsed);
+}
+
+/**
+ * レコードを、持ち主の DID ドキュメントにあるサーバーから読む(issue #17)。
+ * bsky.social 以外のサーバーのアカウントは bsky.social 経由では読めないため。
+ *
+ * DID ドキュメントを読めないときは従来どおり atprotoServiceUrl() で読むが、
+ * そこで「無い」と返っても、本来のサーバーに無いとは言い切れないので失敗として投げる
+ * (読み取りの失敗を「設定なし」と扱わない。docs/ogp-spec-check.md)。
+ */
+export async function getRecordFromRepoServer(uri: string): Promise<PdsRecordLookupResult> {
+	const parsed = parseAtUri(uri);
+	if (!parsed) {
+		return { found: false, notFound: true };
+	}
+	const serviceUrl = await resolveRepoReadServiceUrl(parsed.repo);
+	if (serviceUrl) return lookupRecord(serviceUrl, parsed);
+
+	const result = await lookupRecord(atprotoServiceUrl(), parsed);
+	if (!result.found) throw new RepoServerUnresolvedError('could not resolve the repo server and the fallback had no record');
+	return result;
 }
 
 export async function listRecordsByRepo(

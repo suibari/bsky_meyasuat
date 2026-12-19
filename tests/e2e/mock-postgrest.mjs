@@ -591,12 +591,18 @@ createServer((req, res) => {
 			? json(res, 200, { did })
 			: json(res, 400, { error: 'InvalidRequest', message: 'Unable to resolve handle' });
 	}
-	// PLC の DID ドキュメント(DID は URL エンコードされて来る)
+	// PLC の DID ドキュメント(DID は URL エンコードされて来る)。
+	// 背景つきの箱主だけ PDS(atproto_pds)をこのモック自身とし、bsky.social 以外のサーバーの箱主として
+	// config をそのサーバーから直接読む経路を通す(issue #17)。他の DID は PDS を載せないので、
+	// 従来どおり ATPROTO_SERVICE_URL(このモック)から読む
 	if (req.method === 'GET' && decodeURIComponent(table).startsWith('did:plc:')) {
 		const did = decodeURIComponent(table);
 		const handle = DID_TO_HANDLE.get(did);
+		const service = did === BG.did
+			? { service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: `http://127.0.0.1:${PORT}` }] }
+			: {};
 		return handle
-			? json(res, 200, { id: did, alsoKnownAs: [`at://${handle}`] })
+			? json(res, 200, { id: did, alsoKnownAs: [`at://${handle}`], ...service })
 			: json(res, 404, { message: 'DID not registered' });
 	}
 	// ATPROTO_SERVICE_URL もこのモックに向けている。テストユーザーの PDS には回答レコードが無いものとして返す

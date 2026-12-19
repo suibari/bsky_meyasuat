@@ -12,7 +12,7 @@ OGP は、箱(`/u/<handle>`)と回答(`/u/<handle>/m/<id>`)のリンクカード
 | カラーテーマ | 同上。文字・ロゴの色だけで、背景画像が無いときの地色は白(2026-07-05 の色調整で決定) | `tests/server/ogSettings.test.ts` |
 | 箱の名前 | 箱・回答の OGP、ページの題名、ダッシュボード、通知の DM | OGP は `tests/server/ogSettings.test.ts` |
 | 名前・ハンドル・アイコン | 箱・回答の OGP、箱・回答のページ。ハンドルは URL のハンドルを解決して確かめた今のもの(DB の値は本人のログインまで古いまま。2026-12-19 決定) | OGP は `tests/server/ogSettings.test.ts`。ハンドル変更後は `tests/server/handleChange.test.ts`、`tests/e2e/handleChange.spec.ts` |
-| 記名のみ受け付ける | 箱の送信欄、送信 API。設定を読めない間は、どの箱でも匿名の質問を断る(2026-12-16 決定) | `tests/server/submitSettings.test.ts`、`tests/e2e/submitSettings.spec.ts` |
+| 記名のみ受け付ける | 箱の送信欄、送信 API。設定を読めない間は、どの箱でも匿名の質問を断る(2026-12-16 決定) | `tests/server/submitSettings.test.ts`、`tests/server/configServer.test.ts`(bsky.social 以外のサーバーの箱主)、`tests/e2e/submitSettings.spec.ts` |
 | 通知 | DM | なし |
 | (設定ではない)回答済み一覧の1件の読み取り失敗 | ダッシュボード「回答済み」タブ、箱のページと回答ページ下部の「回答済みの質問」。記名質問の読み取りが 429・5xx・通信エラー等で失敗した1件は、取り下げと扱わず「この回答を読み込めませんでした」/ "Couldn't load this answer" と日時・回答ページへのリンクだけのプレースホルダで残す(本文は出さない)。ダッシュボードでは回答を開く・削除を残し、シェアは隠す。取り下げ(404)・改ざん(cid 不一致)は今までどおり非表示。回答ページ本体と OGP の描画(保存済みの画像が無いとき)は今までどおり 500 で、404 にしない。次の表示で読み直す(2026-12-19 決定、issue #15) | `tests/server/answeredUnavailable.test.ts`、`tests/e2e/answeredUnavailable.spec.ts` |
 
@@ -62,3 +62,4 @@ OGP は、箱(`/u/<handle>`)と回答(`/u/<handle>/m/<id>`)のリンクカード
 - 箱主の設定を一時的に読めないと、サーバーは既定値で動く。その間、匿名の質問は断るが、記名の質問は受け付ける。記名の質問は通知が送られず、非公開の受信箱を使う箱でも公開の送り方になる(送信前に画面で公開と表示する)
 - 回答済み一覧で記名質問の読み取りが 429 になった1件は、再試行せずプレースホルダにする。429 もやり直すかは、サブリクエストの予算(Workers 無料プランは1リクエスト50回)とセットで決める(未決、issue #15)。今の `fetchWithRetry` は 5xx と通信エラーだけを1回やり直す
 - ハンドルを変更した箱主がまだログインしていない間、今のハンドルは PLC の DID ドキュメントから確かめる。did:web の箱主は確かめられないので、ログインするまで変更前のハンドルの URL へ転送する
+- 箱主の設定は、箱主の DID ドキュメントにあるサーバーから読む(bsky.social のアカウントは bsky.social 経由)。DID ドキュメントを読めない間は bsky.social で読み、そこに設定が無ければ「設定なし」と言い切れないので、読めなかったものとして扱う。このため PLC ディレクトリの障害中は、設定を作っていない bsky.social の箱主の箱でも匿名の質問を断る
