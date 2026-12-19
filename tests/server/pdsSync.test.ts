@@ -291,6 +291,17 @@ describe('PDSからの一覧・詳細読み取り', () => {
 		});
 	});
 
+	it('同じ質問への回答レコードが重複していたら、回答ページは createdAt が最も新しい1件を選ぶ(一覧の重複除去と揃える: issue #21 / 監査 K4)', async () => {
+		currentId = newMessageId();
+		// listRecords で先に出るほうが古い回答でも、createdAt で選ぶ
+		seedAnswerRecord('古い回答', '質問', nextCid(), { named: false, rkey: 'dup-old', createdAt: '2026-01-01T00:00:00.000Z' });
+		seedAnswerRecord('新しい回答', '質問', nextCid(), { named: false, rkey: 'dup-new', createdAt: '2026-01-03T00:00:00.000Z' });
+
+		const message = await getAnsweredMessageFromPdsById(env, CREATOR, APP_URL, currentId);
+
+		expect(message).toMatchObject({ answer: '新しい回答', answerRecordUri: answerUri('dup-new') });
+	});
+
 	it('回答済み一覧はPDS answerレコードを新しい順に返す', async () => {
 		const oldId = newMessageId();
 		const newId = newMessageId();

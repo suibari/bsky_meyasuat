@@ -5,7 +5,6 @@
 	import QACard from '$lib/components/QACard.svelte';
 	import ShareModal from '$lib/components/ShareModal.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
-	import { deleteRecordOnPds } from '$lib/client/oauthClient.js';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -29,6 +28,8 @@
 	let savedAnswer = $state<string | null>(null);
 	let showShareModal = $state(false);
 	let deletingAnswer = $state(false);
+	// 別の画面からの回答が既に記録されていて、今回は記録しなかった
+	let answerAlreadyRecorded = $state(false);
 	$effect(() => { savedAnswer = data.message.answer; });
 
 	const MAX_CHARS = 10000;
@@ -43,58 +44,41 @@
 		return $t('dashboard.delete_error');
 	}
 
-	async function recordAnswerOnPds(answer: string): Promise<void> {
-		try {
-			const { restoreAgent, parseAtUri, uploadImageUrlsToPds } = await import('$lib/client/oauthClient.js');
-			const agent = await restoreAgent(data.appUrl, data.creator.did);
-
-			// questionRef には「回答時点」の質問cidを刻む。DBキャッシュではなく
-			// 常にその場でPDSから取得することで、回答後の質問改ざん検知の基準にする。
-			let questionRef: { uri: string; cid: string } | undefined;
-			if (data.message.questionRecordUri) {
-				const parsed = parseAtUri(data.message.questionRecordUri);
-				if (parsed) {
-					try {
-						const live = await agent.com.atproto.repo.getRecord({
-							repo: parsed.repo,
-							collection: parsed.collection,
-							rkey: parsed.rkey
-						});
-						if (live.data.cid) {
-							questionRef = { uri: data.message.questionRecordUri, cid: live.data.cid };
-						}
-					} catch (e) {
-						console.error('Failed to fetch live question cid for questionRef', e);
+	// 回答レコードの中身。questionRef には「回答時点」の質問cidを刻む。DBキャッシュではなく
+	// 常にその場でPDSから取得することで、回答後の質問改ざん検知の基準にする。
+	async function buildAnswerRecord(agent: import('@atproto/api').Agent, answer: string): Promise<Record<string, unknown>> {
+		const { parseAtUri, uploadImageUrlsToPds } = await import('$lib/client/oauthClient.js');
+		let questionRef: { uri: string; cid: string } | undefined;
+		if (data.message.questionRecordUri) {
+			const parsed = parseAtUri(data.message.questionRecordUri);
+			if (parsed) {
+				try {
+					const live = await agent.com.atproto.repo.getRecord({
+						repo: parsed.repo,
+						collection: parsed.collection,
+						rkey: parsed.rkey
+					});
+					if (live.data.cid) {
+						questionRef = { uri: data.message.questionRecordUri, cid: live.data.cid };
 					}
+				} catch (e) {
+					console.error('Failed to fetch live question cid for questionRef', e);
 				}
 			}
-
-			const senderDid = (data.message as { senderDid?: string | null }).senderDid;
-			const images = senderDid ? [] : await uploadImageUrlsToPds(agent, data.message.imageUrls ?? []);
-			const created = await agent.com.atproto.repo.createRecord({
-				repo: data.creator.did,
-				collection: 'com.suibari.meyasuat.answer',
-				record: {
-					$type: 'com.suibari.meyasuat.answer',
-					...(senderDid ? { subject: senderDid } : {}),
-					question: data.message.body,
-					...(questionRef ? { questionRef } : {}),
-					...(images.length > 0 ? { images } : {}),
-					answer,
-					url: pageUrl,
-					createdAt: new Date().toISOString()
-				}
-			});
-
-			await fetch(`/api/messages/${data.message.id}/answer-ref`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ uri: created.data.uri })
-			});
-		} catch (e) {
-			console.error('Failed to record answer on PDS', e);
-			throw e;
 		}
+
+		const senderDid = (data.message as { senderDid?: string | null }).senderDid;
+		const images = senderDid ? [] : await uploadImageUrlsToPds(agent, data.message.imageUrls ?? []);
+		return {
+			$type: 'com.suibari.meyasuat.answer',
+			...(senderDid ? { subject: senderDid } : {}),
+			question: data.message.body,
+			...(questionRef ? { questionRef } : {}),
+			...(images.length > 0 ? { images } : {}),
+			answer,
+			url: pageUrl,
+			createdAt: new Date().toISOString()
+		};
 	}
 
 	async function deleteAnswer() {
@@ -104,7 +88,11 @@
 
 		try {
 			if (data.message.answerRecordUri) {
-				await deleteRecordOnPds(data.appUrl, data.creator.did, data.message.answerRecordUri);
+				// 同じ質問への回答レコードが重複して残っていても全て消す(issue #21)
+				const { restoreAgent } = await import('$lib/client/oauthClient.js');
+				const { deleteAllAnswerRecords } = await import('$lib/client/answerRecord.js');
+				const agent = await restoreAgent(data.appUrl, data.creator.did);
+				await deleteAllAnswerRecords(agent, data.creator.did, data.message.id, data.message.answerRecordUri);
 			}
 
 			const res = await fetch(`/api/messages/${data.message.id}/answer`, { method: 'DELETE' });
@@ -123,36 +111,43 @@
 	}
 
 	async function submitAnswer() {
+		if (submitting || !data.isOwner) return;
 		errorMsg = '';
 		if (!answerText.trim()) { errorMsg = $t('message.answer_error.required'); return; }
 		if (answerText.length > MAX_CHARS) { errorMsg = $t('message.answer_error.too_long'); return; }
 
 		submitting = true;
 		try {
-			const res = await fetch(`/api/messages/${data.message.id}/answer`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ answer: answerText.trim() })
-			});
-			if (!res.ok) {
-				const reason = await res.json().catch(() => null) as { message?: string } | null;
-				errorMsg = reason?.message === 'Answer too long' ? $t('message.answer_error.too_long') : $t('message.answer_error.server');
-				return;
-			}
-			const result = await res.json() as { answer: string };
-			savedAnswer = result.answer;
-			
-			if (data.isOwner) {
-				await recordAnswerOnPds(result.answer);
-				// 公開された時点で背景つきの画像を用意する。無いと最初のアクセスで背景なしの画像になる
-				void import('$lib/client/og.js')
-					.then(({ publishOgImage }) => publishOgImage(data.creator.handle, data.message.id))
-					.catch((e) => console.error('Failed to publish OGP image', e));
-			}
-			
+			const { restoreAgent } = await import('$lib/client/oauthClient.js');
+			const { submitAnswer: submit } = await import('$lib/client/answerFlow.js');
+			// 回答が PDS に記録され、受信箱から外れるまで、回答済みとしては表示しない(issue #21)
+			const outcome = await submit({
+				fetch,
+				getAgent: () => restoreAgent(data.appUrl, data.creator.did),
+				repo: data.creator.did,
+				buildRecord: (agent, answer) => buildAnswerRecord(agent, answer)
+			}, data.message, answerText.trim());
+			savedAnswer = outcome.answer;
+			answerAlreadyRecorded = outcome.alreadyRecorded;
+			// 公開された時点で背景つきの画像を用意する。無いと最初のアクセスで背景なしの画像になる
+			void import('$lib/client/og.js')
+				.then(({ publishOgImage }) => publishOgImage(data.creator.handle, data.message.id))
+				.catch((e) => console.error('Failed to publish OGP image', e));
+
 			await invalidateAll();
-		} catch {
-			errorMsg = $t('message.answer_error.server');
+		} catch (e) {
+			console.error('Failed to answer', e);
+			const { AnswerFlowError } = await import('$lib/client/answerFlow.js');
+			const kind = e instanceof AnswerFlowError ? e.kind : 'record';
+			errorMsg = kind === 'too-long'
+				? $t('message.answer_error.too_long')
+				: kind === 'gone'
+					? $t('dashboard.answer_error.gone')
+					: kind === 'cleanup'
+						? $t('dashboard.answer_error.cleanup')
+						: kind === 'record'
+							? $t('dashboard.answer_error.record')
+							: $t('message.answer_error.server');
 		} finally {
 			submitting = false;
 		}
@@ -189,6 +184,13 @@
 
 	{#if savedAnswer}
 		{#if data.isOwner}
+			{#if answerAlreadyRecorded}
+				<p role="status" class="mb-4 text-sm text-amber-200 bg-amber-950 border border-amber-800 rounded-lg px-3 py-2">{$t('dashboard.answer_already_recorded')}</p>
+			{/if}
+			<!-- 回答の削除に失敗したときの知らせ(従来はこの位置に出ず、失敗が見えなかった) -->
+			{#if errorMsg}
+				<p role="alert" class="mb-4 text-sm text-red-400 bg-red-950 rounded-lg px-3 py-2">{errorMsg}</p>
+			{/if}
 			<div class="flex gap-2 mb-4">
 				<button
 					onclick={() => showShareModal = true}
@@ -213,7 +215,7 @@
 	{:else if data.isOwner}
 		<div class="bg-slate-900 rounded-2xl border border-slate-800 p-6 shadow-sm mb-4">
 			{#if errorMsg}
-				<p class="mb-4 text-sm text-red-400 bg-red-950 rounded-lg px-3 py-2">{errorMsg}</p>
+				<p role="alert" class="mb-4 text-sm text-red-400 bg-red-950 rounded-lg px-3 py-2">{errorMsg}</p>
 			{/if}
 			<label class="block text-sm font-medium text-slate-300 mb-1.5" for="answer">
 				{$t('message.answer_label')}

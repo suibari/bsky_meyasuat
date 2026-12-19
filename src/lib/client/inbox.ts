@@ -6,6 +6,7 @@
 
 import { Agent } from '@atproto/api';
 import { hasSpaceScope, restoreSession, toSpaceAuth } from '$lib/client/oauthClient.js';
+import { answerSpaceQuestion, type AnswerOutcome } from '$lib/client/answerFlow.js';
 import {
 	banSender,
 	BoxReader,
@@ -120,31 +121,33 @@ export class SpaceInboxSession {
 	/**
 	 * 回答する。公開閲覧者は space の質問を読めないので、質問文と画像を公開の answer に写す。
 	 * 画像は space の blob を取り直して、箱主の公開 repo に上げ直す。
+	 * 同じ質問への回答が既にあれば作らずにそれを使う(issue #21。answerFlow.ts)。
+	 * 失敗は AnswerFlowError で返す(kind が cleanup なら回答は公開済みで、受信箱の状態だけ書けていない)。
 	 */
-	async answer(item: InboxQuestion, ownerHandle: string, answer: string): Promise<{ uri: string; cid: string }> {
-		const images = [];
-		for (const img of item.images) {
-			const blob = await this.reader.getBlob(item.author, img.cid);
-			const up = await this.agent.uploadBlob(blob, { encoding: blob.type || 'image/jpeg' });
-			images.push({ image: up.data.blob, alt: img.alt });
-		}
-		const created = await this.agent.com.atproto.repo.createRecord({
-			repo: this.ownerDid,
-			collection: 'com.suibari.meyasuat.answer',
-			record: {
-				$type: 'com.suibari.meyasuat.answer',
-				...(item.senderDid ? { subject: item.senderDid } : {}),
-				question: item.text,
-				spaceQuestionRef: { uri: item.uri, cid: item.cid },
-				...(images.length > 0 ? { images } : {}),
-				answer,
-				url: `${this.appUrl}/u/${ownerHandle}/m/${item.messageId}`,
-				createdAt: new Date().toISOString()
-			}
-		});
-		const ref = { uri: created.data.uri, cid: created.data.cid };
-		await this.setState(item, { read: true, answer: ref });
-		return ref;
+	async answer(item: InboxQuestion, ownerHandle: string, answer: string): Promise<AnswerOutcome & { ref: { uri: string; cid: string } }> {
+		return answerSpaceQuestion<InboxQuestion>({
+			agent: this.agent,
+			ownerDid: this.ownerDid,
+			buildRecord: async (text) => {
+				const images = [];
+				for (const img of item.images) {
+					const blob = await this.reader.getBlob(item.author, img.cid);
+					const up = await this.agent.uploadBlob(blob, { encoding: blob.type || 'image/jpeg' });
+					images.push({ image: up.data.blob, alt: img.alt });
+				}
+				return {
+					$type: 'com.suibari.meyasuat.answer',
+					...(item.senderDid ? { subject: item.senderDid } : {}),
+					question: item.text,
+					spaceQuestionRef: { uri: item.uri, cid: item.cid },
+					...(images.length > 0 ? { images } : {}),
+					answer: text,
+					url: `${this.appUrl}/u/${ownerHandle}/m/${item.messageId}`,
+					createdAt: new Date().toISOString()
+				};
+			},
+			setState: (q, patch) => this.setState(q, patch)
+		}, item, answer);
 	}
 
 	async ban(senderDid: string): Promise<void> {

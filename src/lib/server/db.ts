@@ -445,11 +445,14 @@ export async function markMessageUnread(env: Env, id: string, creatorDid: string
 	);
 }
 
+// 失敗(2xx 以外)は例外にする。消せていないのに成功と返すと、回答済みの質問が受信箱に残り、
+// 回答し直しで回答レコードが重複する原因になっていた(issue #21)
 export async function deleteMessage(env: Env, id: string, creatorDid: string): Promise<void> {
-	await fetch(
+	const res = await fetch(
 		`${env.POSTGREST_URL}/messages?id=eq.${encodeURIComponent(id)}&creator_did=eq.${encodeURIComponent(creatorDid)}`,
 		{ method: 'DELETE', headers: headers(env) }
 	);
+	if (!res.ok) await throwPostgrestError(res, 'deleteMessage');
 }
 
 export async function answerMessage(env: Env, id: string, creatorDid: string, answer: string): Promise<void> {

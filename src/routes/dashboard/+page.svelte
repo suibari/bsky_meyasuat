@@ -8,6 +8,7 @@
 	import { deleteRecordOnPds } from '$lib/client/oauthClient.js';
 	import { ogImageUrl, pageShareUrl } from '$lib/utils/share.js';
 	import { env as publicEnv } from '$env/dynamic/public';
+	import { AnswerFlowError, submitAnswer } from '$lib/client/answerFlow.js';
 	import { filterSpaceItems, type SentSpaceItem, type SpaceInboxItem, type SpaceInboxSession } from '$lib/client/inbox.js';
 	import { uniqueBy } from '$lib/utils/uniqueBy.js';
 	import type { PageData } from './$types';
@@ -305,57 +306,40 @@
 		await invalidateAll();
 	}
 
-	async function recordAnswerOnPds(msg: any, answer: string): Promise<void> {
-		try {
-			const { restoreAgent, parseAtUri, uploadImageUrlsToPds } = await import('$lib/client/oauthClient.js');
-			const agent = await restoreAgent(data.appUrl, data.user?.did ?? '');
-
-			// questionRef には「回答時点」の質問cidを刻む。DBキャッシュではなく
-			// 常にその場でPDSから取得することで、回答後の質問改ざん検知の基準にする。
-			let questionRef: { uri: string; cid: string } | undefined;
-			if (msg.questionRecordUri) {
-				const parsed = parseAtUri(msg.questionRecordUri);
-				if (parsed) {
-					try {
-						const live = await agent.com.atproto.repo.getRecord({
-							repo: parsed.repo,
-							collection: parsed.collection,
-							rkey: parsed.rkey
-						});
-						if (live.data.cid) {
-							questionRef = { uri: msg.questionRecordUri, cid: live.data.cid };
-						}
-					} catch (e) {
-						console.error('Failed to fetch live question cid for questionRef', e);
+	// 回答レコードの中身。questionRef には「回答時点」の質問cidを刻む。DBキャッシュではなく
+	// 常にその場でPDSから取得することで、回答後の質問改ざん検知の基準にする。
+	async function buildAnswerRecord(agent: import('@atproto/api').Agent, msg: any, answer: string): Promise<Record<string, unknown>> {
+		const { parseAtUri, uploadImageUrlsToPds } = await import('$lib/client/oauthClient.js');
+		let questionRef: { uri: string; cid: string } | undefined;
+		if (msg.questionRecordUri) {
+			const parsed = parseAtUri(msg.questionRecordUri);
+			if (parsed) {
+				try {
+					const live = await agent.com.atproto.repo.getRecord({
+						repo: parsed.repo,
+						collection: parsed.collection,
+						rkey: parsed.rkey
+					});
+					if (live.data.cid) {
+						questionRef = { uri: msg.questionRecordUri, cid: live.data.cid };
 					}
+				} catch (e) {
+					console.error('Failed to fetch live question cid for questionRef', e);
 				}
 			}
-
-			const images = msg.senderDid ? [] : await uploadImageUrlsToPds(agent, msg.imageUrls ?? []);
-			const created = await agent.com.atproto.repo.createRecord({
-				repo: data.user?.did ?? '',
-				collection: 'com.suibari.meyasuat.answer',
-				record: {
-					$type: 'com.suibari.meyasuat.answer',
-					...(msg.senderDid ? { subject: msg.senderDid } : {}),
-					question: msg.body,
-					...(questionRef ? { questionRef } : {}),
-					...(images.length > 0 ? { images } : {}),
-					answer,
-					url: `${data.appUrl}/u/${data.user?.handle}/m/${msg.id}`,
-					createdAt: new Date().toISOString()
-				}
-			});
-
-			await fetch(`/api/messages/${msg.id}/answer-ref`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ uri: created.data.uri })
-			});
-		} catch (e) {
-			console.error('Failed to record answer on PDS', e);
-			throw e;
 		}
+
+		const images = msg.senderDid ? [] : await uploadImageUrlsToPds(agent, msg.imageUrls ?? []);
+		return {
+			$type: 'com.suibari.meyasuat.answer',
+			...(msg.senderDid ? { subject: msg.senderDid } : {}),
+			question: msg.body,
+			...(questionRef ? { questionRef } : {}),
+			...(images.length > 0 ? { images } : {}),
+			answer,
+			url: `${data.appUrl}/u/${data.user?.handle}/m/${msg.id}`,
+			createdAt: new Date().toISOString()
+		};
 	}
 
 	async function deleteQuestionOnPds(msg: any): Promise<void> {
@@ -363,28 +347,45 @@
 		await deleteRecordOnPds(data.appUrl, data.user.did, msg.questionRecordUri);
 	}
 
+	// 同じ質問への回答レコードが重複して残っていても全て消す。新しいほうだけ消すと古いほうが一覧に出てくるため(issue #21)
 	async function deleteAnswerOnPds(msg: any): Promise<void> {
 		if (!data.user || !msg.answerRecordUri) return;
-		const { restoreAgent, parseAtUri } = await import('$lib/client/oauthClient.js');
-		const parsed = parseAtUri(msg.answerRecordUri);
-		let answerValue: Record<string, unknown> | undefined;
-		if (parsed) {
-			const agent = await restoreAgent(data.appUrl, data.user.did);
-			answerValue = await agent.com.atproto.repo
-				.getRecord({ repo: parsed.repo, collection: parsed.collection, rkey: parsed.rkey })
-				.then((r) => r.data.value as Record<string, unknown>)
-				.catch(() => undefined);
-		}
-		await deleteRecordOnPds(data.appUrl, data.user.did, msg.answerRecordUri);
+		const { restoreAgent } = await import('$lib/client/oauthClient.js');
+		const { deleteAllAnswerRecords } = await import('$lib/client/answerRecord.js');
+		const agent = await restoreAgent(data.appUrl, data.user.did);
+		const deleted = await deleteAllAnswerRecords(agent, data.user.did, msg.id, msg.answerRecordUri);
 		// 受信箱の質問への回答だったなら、質問を既読タブへ戻す
 		if (data.user.inbox === 'space') {
+			const answerValue = deleted.find((v) => v.spaceQuestionRef);
 			const { releaseSpaceAnswer } = await import('$lib/client/inbox.js');
 			await releaseSpaceAnswer(data.appUrl, data.user.did, answerValue, msg.id).catch((e) => console.error('Failed to release space answer', e));
 		}
 	}
 
+	// 別のタブ・端末から既に回答されていて、今回は記録しなかったときに知らせる
+	let answerAlreadyRecorded = $state(false);
+
+	function answerErrorMessage(e: unknown): string {
+		const kind = e instanceof AnswerFlowError ? e.kind : 'record';
+		switch (kind) {
+			case 'too-long':
+				return $t('message.answer_error.too_long');
+			case 'gone':
+				return $t('dashboard.answer_error.gone');
+			case 'cleanup':
+				return $t('dashboard.answer_error.cleanup');
+			case 'record':
+				return $t('dashboard.answer_error.record');
+			default:
+				return $t('message.answer_error.server');
+		}
+	}
+
 	async function submitReply(msg: any) {
+		// 二重送信を防ぐ(ボタンの無効化に加えて)
+		if (isSubmittingReply) return;
 		replyError = null;
+		answerAlreadyRecorded = false;
 		if (!replyText.trim()) return;
 		if (replyText.length > MAX_CHARS) {
 			replyError = $t('message.answer_error.too_long');
@@ -394,48 +395,47 @@
 		isSubmittingReply = true;
 		if (msg.space && spaceSession) {
 			try {
-				const answer = replyText.trim();
-				const ref = await spaceSession.answer(msg.space, data.user?.handle ?? '', answer);
-				lastSpaceAnswer = answer;
-				updateSpaceItem(msg.id, { state: { ...msg.space.state, read: true, answer: ref } });
+				const outcome = await spaceSession.answer(msg.space, data.user?.handle ?? '', replyText.trim());
+				lastSpaceAnswer = outcome.answer;
+				answerAlreadyRecorded = outcome.alreadyRecorded;
+				updateSpaceItem(msg.id, { state: { ...msg.space.state, read: true, answer: outcome.ref } });
 				sharingMessageId = msg.id;
 				replyingTo = null;
 			} catch (e) {
 				console.error('Failed to answer private inbox question', e);
-				replyError = $t('message.answer_error.server');
+				replyError = answerErrorMessage(e);
 			} finally {
 				isSubmittingReply = false;
 			}
 			return;
 		}
 		try {
-			const res = await fetch(`/api/messages/${msg.id}/answer`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ answer: replyText.trim() })
-			});
-			if (!res.ok) {
-				const reason = await res.json().catch(() => null) as { message?: string } | null;
-				replyError = reason?.message === 'Answer too long' ? $t('message.answer_error.too_long') : $t('message.answer_error.server');
-				return;
-			}
-			const result = await res.json() as { answer: string };
-			
-			// 先にPDSへの記録などの回答処理をすべて終わらせる
-			await recordAnswerOnPds(msg, result.answer);
+			const user = data.user;
+			if (!user) throw new AnswerFlowError('server');
+			const { restoreAgent } = await import('$lib/client/oauthClient.js');
+			const outcome = await submitAnswer({
+				fetch,
+				getAgent: () => restoreAgent(data.appUrl, user.did),
+				repo: user.did,
+				buildRecord: (agent, answer) => buildAnswerRecord(agent, msg, answer)
+			}, msg, replyText.trim());
+			answerAlreadyRecorded = outcome.alreadyRecorded;
 
-			// モーダルを表示し、入力ペインを閉じる
+			// 回答処理がすべて完了してから、モーダルを表示し、入力ペインを閉じる
 			sharingMessageId = msg.id;
 			replyingTo = null;
 
-			// 回答処理がすべて完了してから既読状態へ移動させる
+			// 既読状態へ移動させる
 			if (!msg.isRead) {
 				await markRead(msg.id);
 			} else {
 				await invalidateAll();
 			}
 		} catch (e) {
-			replyError = $t('message.answer_error.server');
+			console.error('Failed to answer', e);
+			// 別の画面で回答・削除済み(gone)でも、ここで一覧を読み直さない。読み直すとこの質問の行ごと
+			// 知らせが消え、利用者には何が起きたか伝わらない
+			replyError = answerErrorMessage(e);
 		} finally {
 			isSubmittingReply = false;
 		}
@@ -557,6 +557,11 @@
 			>
 				{$t('dashboard.og_retry')}
 			</button>
+		</div>
+	{/if}
+	{#if answerAlreadyRecorded}
+		<div role="status" class="mb-4 rounded-xl border border-amber-800 bg-amber-950 px-4 py-3 text-sm text-amber-200">
+			{$t('dashboard.answer_already_recorded')}
 		</div>
 	{/if}
 	<!-- URL シェア -->
@@ -740,7 +745,7 @@
 							{#snippet expandedPane()}
 								{#if replyingTo === msg.id}
 									{#if replyError}
-										<p class="mb-3 text-sm text-red-400 bg-red-950/50 rounded-lg px-3 py-2 border border-red-900/50">{replyError}</p>
+										<p role="alert" class="mb-3 text-sm text-red-400 bg-red-950/50 rounded-lg px-3 py-2 border border-red-900/50">{replyError}</p>
 									{/if}
 									<textarea
 										bind:value={replyText}
