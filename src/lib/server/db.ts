@@ -492,22 +492,37 @@ export async function deleteQuestionForSender(env: Env, id: string, senderDid: s
 	return rows.length > 0;
 }
 
+// 箱に届いたメッセージの R2 画像キーを全て返す。読めなかった・一部しか返らなかった場合は例外を投げる。
+// 空で返すと、アカウント削除が画像を残したまま DB の行(=画像キーの唯一の控え)を消してしまうため。
 export async function getCreatorImageKeys(env: Env, creatorDid: string): Promise<string[]> {
 	const res = await fetch(
 		`${env.POSTGREST_URL}/messages?creator_did=eq.${encodeURIComponent(creatorDid)}&select=image_keys`,
-		{ headers: headers(env) }
+		{ headers: { ...headers(env), Prefer: 'count=exact' } }
 	);
 	// 2xx 以外を空配列にすると、退会時に画像を消さないまま DB の行だけ消してしまう(issue #23)
 	const rows = await readRows<{ image_keys: string[] | null }>(res, 'getCreatorImageKeys');
+	// PostgREST の max-rows で切り詰められていないかを、総件数(Content-Range の "/" の後ろ)と比べて確かめる(issue #20)
+	const total = Number(res.headers.get('Content-Range')?.split('/')[1]);
+	if (Number.isFinite(total) && total > rows.length) {
+		throw new PostgrestError(`getCreatorImageKeys failed: got ${rows.length} of ${total} rows`);
+	}
 	return rows.flatMap((row) => row.image_keys ?? []);
 }
 
 // 箱本体(users)と、それに紐づくデータを全削除する。creator_did=自分 のメッセージ、
 // rate_limit_log、sessions、users の順に子から親へ削除する。
 // R2画像削除は呼び出し側(エンドポイント)で事前に処理する。
-export async function deleteBoxAndRelatedData(env: Env, did: string): Promise<void> {
+// 削除したメッセージの画像キーを返す(事前の削除の後に届いた画像を、呼び出し側が消せるように)。
+export async function deleteBoxAndRelatedData(env: Env, did: string): Promise<string[]> {
+	const messagesRes = await fetch(
+		`${env.POSTGREST_URL}/messages?creator_did=eq.${encodeURIComponent(did)}&select=image_keys`,
+		{ method: 'DELETE', headers: { ...headers(env), Prefer: 'return=representation' } }
+	);
+	if (!messagesRes.ok) await throwPostgrestError(messagesRes, 'deleteBoxMessages');
+	const deletedRows = await messagesRes.json().catch(() => []) as { image_keys?: string[] | null }[];
+	const imageKeys = Array.isArray(deletedRows) ? deletedRows.flatMap((row) => row.image_keys ?? []) : [];
+
 	const deletes: [string, string][] = [
-		[`messages?creator_did=eq.${encodeURIComponent(did)}`, 'deleteBoxMessages'],
 		[`rate_limit_log?creator_did=eq.${encodeURIComponent(did)}`, 'deleteBoxRateLimitLog'],
 		[`sessions?user_did=eq.${encodeURIComponent(did)}`, 'deleteBoxSessions'],
 		[`users?did=eq.${encodeURIComponent(did)}`, 'deleteBoxUser']
@@ -519,6 +534,7 @@ export async function deleteBoxAndRelatedData(env: Env, did: string): Promise<vo
 		});
 		if (!res.ok) await throwPostgrestError(res, action);
 	}
+	return imageKeys;
 }
 
 // 送信元の件数が上限未満なら true。件数を確かめられないとき(DB が 2xx 以外を返した、
