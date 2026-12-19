@@ -307,6 +307,24 @@ describe('PDSからの一覧・詳細読み取り', () => {
 		expect(messages.map((m) => m.id)).toEqual([newId, oldId]);
 	});
 
+	it('同じ質問への回答レコードが複数あっても、回答済み一覧には新しいほうを1件だけ返す', async () => {
+		// 一覧の画面は質問の ID をキーに並べるので、同じ ID が2つあると描画が例外で止まる
+		const dupId = newMessageId();
+		const otherId = newMessageId();
+		seedAnswerRecord('古い回答', '質問', nextCid(), { named: false, rkey: 'dup-old', id: dupId, createdAt: '2026-01-01T00:00:00.000Z' });
+		seedAnswerRecord('別の回答', '別の質問', nextCid(), { named: false, rkey: 'other', id: otherId, createdAt: '2026-01-02T00:00:00.000Z' });
+		seedAnswerRecord('新しい回答', '質問', nextCid(), { named: false, rkey: 'dup-new', id: dupId, createdAt: '2026-01-03T00:00:00.000Z' });
+
+		const messages = await getAnsweredMessagesFromPds(env, CREATOR, APP_URL, { limit: 10 });
+
+		expect(messages.map((m) => [m.id, m.answer])).toEqual([
+			[dupId, '新しい回答'],
+			[otherId, '別の回答']
+		]);
+		// 重複を除いた後で件数を数える(ページ送りがずれない)
+		expect((await getAnsweredMessagesFromPds(env, CREATOR, APP_URL, { limit: 1, offset: 1 })).map((m) => m.id)).toEqual([otherId]);
+	});
+
 	it('送信済み一覧は送信者PDSのquestionレコードを返す', async () => {
 		currentId = newMessageId();
 		seedQuestionRecord('送信済み質問', nextCid());

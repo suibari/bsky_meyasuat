@@ -73,6 +73,20 @@ function dbOutage(res) {
 	return json(res, 503, { code: 'PGRST000', message: 'e2e: simulated database outage (must not be shown)' });
 }
 
+// 同じ質問への回答レコードが公開 repo に2件ある箱(回答の記録をやり直した場合など)
+const DUP_SESSION_ID = 'e2e-session-dup';
+const DUP_MESSAGE_ID = '00000000-0000-4000-8000-0000000000a2';
+const DUP = {
+	...USER,
+	did: 'did:plc:e2emeyasuatdupuser000000',
+	handle: 'e2e-dup.test',
+	display_name: 'E2E回答重複'
+};
+const DUP_ANSWERS = {
+	old: { answer: 'E2E重複: 古い回答', createdAt: '2026-01-02T00:00:00.000Z' },
+	new: { answer: 'E2E重複: 新しい回答', createdAt: '2026-01-03T00:00:00.000Z' }
+};
+
 function json(res, status, body, headers = {}) {
 	res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
 	res.end(JSON.stringify(body));
@@ -87,7 +101,7 @@ createServer((req, res) => {
 		const now = Date.now();
 		const sessionId = q.get('session_id')?.replace(/^eq\./, '');
 		if (sessionId === DBDOWN_SESSION_ID) return dbOutage(res);
-		const userDid = sessionId === SESSION_ID ? USER.did : sessionId === OTHER_SESSION_ID ? OTHER.did : sessionId === BG_SESSION_ID ? BG.did : sessionId === MSGFAIL_SESSION_ID ? MSGFAIL.did : null;
+		const userDid = sessionId === SESSION_ID ? USER.did : sessionId === OTHER_SESSION_ID ? OTHER.did : sessionId === BG_SESSION_ID ? BG.did : sessionId === MSGFAIL_SESSION_ID ? MSGFAIL.did : sessionId === DUP_SESSION_ID ? DUP.did : null;
 		return json(res, 200, userDid
 			? [{
 				session_id: sessionId,
@@ -100,7 +114,7 @@ createServer((req, res) => {
 	}
 	if (req.method === 'GET' && table === 'users') {
 		if (q.get('handle') === `eq.${DBDOWN_HANDLE}`) return dbOutage(res);
-		const hit = [USER, OTHER, BG, FLAKY, MSGFAIL, RLFAIL].find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
+		const hit = [USER, OTHER, BG, FLAKY, MSGFAIL, RLFAIL, DUP].find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
 		return json(res, 200, hit ? [hit] : []);
 	}
 	// e2e-message で始まるIDのメッセージは、テストユーザー宛ての匿名(R2画像なし)メッセージとして返す。
@@ -168,11 +182,36 @@ createServer((req, res) => {
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('collection') === 'com.suibari.meyasuat.config') {
 		return json(res, 502, { error: 'UpstreamFailure', message: 'e2e: simulated config read failure' });
 	}
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('repo') === DUP.did && q.get('collection') === 'com.suibari.meyasuat.answer') {
+		const rkey = q.get('rkey');
+		const hit = DUP_ANSWERS[rkey];
+		if (!hit) return json(res, 400, { error: 'RecordNotFound', message: 'e2e: no such record' });
+		return json(res, 200, {
+			uri: `at://${DUP.did}/com.suibari.meyasuat.answer/${rkey}`,
+			cid: `bafye2edup${rkey}`,
+			value: { question: 'E2E重複: 質問', answer: hit.answer, createdAt: hit.createdAt }
+		});
+	}
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('collection') === 'com.suibari.meyasuat.answer') {
 		return json(res, 200, {
 			uri: `at://${q.get('repo')}/${q.get('collection')}/${q.get('rkey')}`,
 			cid: 'bafye2eanswer',
 			value: { question: 'E2Eテスト用の質問です', answer: 'E2Eテスト用の回答です', createdAt: '2026-01-02T00:00:00.000Z' }
+		});
+	}
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.listRecords' && q.get('repo') === DUP.did && q.get('collection') === 'com.suibari.meyasuat.answer') {
+		// 2件とも同じ回答ページの URL を持つ(PDS の listRecords と同じく新しい順)
+		return json(res, 200, {
+			records: ['new', 'old'].map((rkey) => ({
+				uri: `at://${DUP.did}/com.suibari.meyasuat.answer/${rkey}`,
+				cid: `bafye2edup${rkey}`,
+				value: {
+					question: 'E2E重複: 質問',
+					answer: DUP_ANSWERS[rkey].answer,
+					url: `${APP_URL}/u/${DUP.handle}/m/${DUP_MESSAGE_ID}`,
+					createdAt: DUP_ANSWERS[rkey].createdAt
+				}
+			}))
 		});
 	}
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.listRecords') {

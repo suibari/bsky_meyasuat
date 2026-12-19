@@ -183,8 +183,13 @@ export async function getAnsweredMessagesFromPds(
 		const stored = await getMessageById(env, messageId);
 		return messageFromAnswerRecord(rec, stored, appUrl);
 	}));
+	// 同じ質問への回答レコードが複数ある(回答の記録をやり直した等)と、一覧に同じ ID が並び、
+	// 画面の keyed each が例外で止まる。新しい順に並べてあるので、先に出た1件だけを残す。
+	const seen = new Set<string>();
 	for (const message of messages) {
-		if (message) out.push(message);
+		if (!message || seen.has(message.id)) continue;
+		seen.add(message.id);
+		out.push(message);
 	}
 	return out.slice(offset, offset + limit);
 }
