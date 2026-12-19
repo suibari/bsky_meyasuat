@@ -41,3 +41,7 @@ export const MANY_HANDLE = 'e2e-many.test';
 export const manyMessageId = (n: number) => `bbbbbbbb-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
 // 回答済みタブの一覧の取得(listRecords)が失敗する箱
 export const FAIL_SESSION_ID = 'e2e-session-fail';
+// 回答3件のうち1件(記名)の質問の読み取りが 429 になる箱(issue #15)
+export const PART_SESSION_ID = 'e2e-session-part';
+export const PART_HANDLE = 'e2e-part.test';
+export const partMessageId = (n: number) => `cccccccc-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;

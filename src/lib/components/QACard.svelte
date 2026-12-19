@@ -24,7 +24,8 @@
 		questionActions = undefined,
 		answerActions = undefined,
 		expandedPane = undefined,
-		expandedPaneOpen = false
+		expandedPaneOpen = false,
+		unavailable = false
 	}: {
 		body: string;
 		answer?: string | null;
@@ -43,6 +44,8 @@
 		answerActions?: Snippet;
 		expandedPane?: Snippet;
 		expandedPaneOpen?: boolean;
+		// 読み取りに失敗した1件(issue #15)。本文・画像・人物を出さず、文言と日時、操作だけを出す
+		unavailable?: boolean;
 	} = $props();
 
 	function truncate(text: string, max: number): string {
@@ -125,6 +128,22 @@
 			(@{person.handle})
 		</span>
 	</div>
+{/snippet}
+
+{#snippet unavailableContent()}
+	<p class="text-slate-400 italic" data-testid="qa-unavailable">{$t('message.unavailable')}</p>
+	{#if answeredAt || createdAt}
+		<p class="mt-4 text-xs text-slate-400">
+			{answeredAt
+				? $t('message.answered_at', { values: { date: formatDate(answeredAt) } })
+				: $t('message.sent_at', { values: { date: formatDate(createdAt!) } })}
+		</p>
+	{/if}
+	{#if answerActions}
+		<div class="mt-3 flex flex-wrap items-center justify-end gap-2">
+			{@render answerActions()}
+		</div>
+	{/if}
 {/snippet}
 
 {#snippet content()}
@@ -225,7 +244,11 @@
 		? 'border-red-700'
 		: 'border-slate-800'} p-6 shadow-sm {href ? 'hover:border-primary-700 transition-colors' : ''}"
 >
-	{@render content()}
+	{#if unavailable}
+		{@render unavailableContent()}
+	{:else}
+		{@render content()}
+	{/if}
 	{#if href}
 		<p class="mt-4 text-right">
 			<a

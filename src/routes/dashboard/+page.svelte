@@ -218,6 +218,7 @@
 				senderDid: null,
 				questionRecordUri: null,
 				answerRecordUri: null,
+				unavailable: false,
 				space: null as SpaceInboxItem | null
 			}));
 			const dbRows = messages.map((m) => ({ ...m, space: null as SpaceInboxItem | null }));
@@ -237,6 +238,7 @@
 			senderDid: q.senderDid,
 			questionRecordUri: null,
 			answerRecordUri: null,
+			unavailable: false,
 			space: q as SpaceInboxItem | null
 		}));
 		const importedIds = new Set(spaceItems.filter((q) => q.anonymous).map((q) => q.messageId));
@@ -687,6 +689,7 @@
 							answererLabel={$t('dashboard.your_answer')}
 							unread={data.tab === 'unread' && !msg.isRead}
 							expandedPaneOpen={(data.tab === 'unread' || data.tab === 'read') && replyingTo === msg.id}
+							unavailable={msg.unavailable}
 						>
 							{#snippet questionActions()}
 								{#if data.tab === 'unread' || data.tab === 'read'}
@@ -768,12 +771,15 @@
 									>
 										{$t('box.open_answer')}
 									</a>
-									<button
-										onclick={() => (sharingMessageId = msg.id)}
-										class="text-xs bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-1.5 rounded-lg transition-colors"
-									>
-										{$t('message.share_button')}
-									</button>
+									<!-- 読み取りに失敗した1件は、シェアに使う本文が無いので隠す(issue #15) -->
+									{#if !msg.unavailable}
+										<button
+											onclick={() => (sharingMessageId = msg.id)}
+											class="text-xs bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-1.5 rounded-lg transition-colors"
+										>
+											{$t('message.share_button')}
+										</button>
+									{/if}
 									<button
 										onclick={() => confirmDelete(msg.id, 'answer')}
 										class="text-xs text-slate-400 hover:text-red-400 px-2 py-1.5 rounded-lg transition-colors"

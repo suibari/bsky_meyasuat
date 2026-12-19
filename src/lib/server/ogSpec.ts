@@ -1,7 +1,7 @@
 import { error } from '@sveltejs/kit';
-import type { User } from '$lib/server/db.js';
+import type { Message, User } from '$lib/server/db.js';
 import { getMessageById, getUserByDidOrThrow, resolveCreatorByHandle } from '$lib/server/db.js';
-import { canViewMessage, getAnsweredMessageFromPdsById, resolveAnsweredContent, resolveQuestionContent } from '$lib/server/pdsSync.js';
+import { canViewMessage, getAnsweredMessageFromPdsById, resolveAnsweredContent, resolveQuestionContent, type ResolvedAnsweredContent } from '$lib/server/pdsSync.js';
 import { buildBlobCdnUrl } from '$lib/server/messageImages.js';
 import type { OgSpec } from '$lib/og/core.js';
 
@@ -32,6 +32,13 @@ export async function resolveBoxOgSpec(env: Env, handle: string): Promise<Resolv
 	};
 }
 
+// 取り下げ・改ざんは null(404)。読み取りの失敗は取り下げと扱わず、例外を投げ直す(今までどおり 500。issue #15)
+async function resolveAnsweredOrThrow(env: Env, message: Message): Promise<ResolvedAnsweredContent | null> {
+	const resolved = await resolveAnsweredContent(env, message);
+	if (resolved.status === 'unavailable') throw resolved.error;
+	return resolved.status === 'ok' ? resolved : null;
+}
+
 export async function resolveMessageOgSpec(
 	env: Env,
 	handle: string,
@@ -55,7 +62,7 @@ export async function resolveMessageOgSpec(
 	if (!canViewMessage(message, viewerDid)) error(404, 'Not found');
 
 	const [resolved, sender] = await Promise.all([
-		message.answerRecordUri ? resolveAnsweredContent(env, message) : resolveQuestionContent(message),
+		message.answerRecordUri ? resolveAnsweredOrThrow(env, message) : resolveQuestionContent(message),
 		message.senderDid ? getUserByDidOrThrow(env, message.senderDid) : null
 	]);
 	if (!resolved) error(404, 'Not found');

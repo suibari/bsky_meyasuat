@@ -2,7 +2,7 @@ import type { PageServerLoad } from './$types';
 import { error, redirect } from '@sveltejs/kit';
 import { getMessageById, getUserByDid, getUserByHandle, getUserSummariesByDids } from '$lib/server/db.js';
 import { resolveHandle } from '$lib/server/atproto.js';
-import { canViewMessage, createRecordCache, getAnsweredMessageFromPdsById, getAnsweredMessagesFromPds, isQuestionVisibleFromPds, resolveAnsweredContent, resolveQuestionContent } from '$lib/server/pdsSync.js';
+import { canViewMessage, createRecordCache, getAnsweredMessageFromPdsById, getAnsweredMessagesFromPds, isQuestionVisibleFromPds, resolveAnsweredContent, resolveAnsweredQAItems, resolveQuestionContent } from '$lib/server/pdsSync.js';
 import { resolveMessageImageUrls } from '$lib/server/messageImages.js';
 
 export const load: PageServerLoad = async ({ params, platform, locals, url }) => {
@@ -50,12 +50,15 @@ export const load: PageServerLoad = async ({ params, platform, locals, url }) =>
 	const cache = createRecordCache();
 
 	// 回答済みならPDSのanswerレコードをread-throughで正とする。フレッシュな取り下げ・
-	// 回答削除の検知もここで行われる（nullなら表示すべき内容が無い＝404）。
+	// 回答削除の検知もここで行われる（hidden なら表示すべき内容が無い＝404）。
+	// 読み取りの失敗(unavailable)は取り下げと扱わず、例外を投げ直す(今までどおり 500。issue #15)
 	let resolvedContent: { body: string; answer: string; imageUrls: string[] } | null = null;
 	let resolvedQuestion: { body: string; imageUrls: string[]; senderDid: string | null } | null = null;
 	if (message.answerRecordUri) {
-		resolvedContent = await resolveAnsweredContent(env, message, cache);
-		if (!resolvedContent) messageNotFound();
+		const resolved = await resolveAnsweredContent(env, message, cache);
+		if (resolved.status === 'unavailable') throw resolved.error;
+		if (resolved.status === 'hidden') messageNotFound();
+		resolvedContent = resolved;
 	} else if (!(await isQuestionVisibleFromPds(message, cache))) {
 		messageNotFound();
 	} else {
@@ -78,19 +81,8 @@ export const load: PageServerLoad = async ({ params, platform, locals, url }) =>
 			limit: 10,
 			excludeId: message.id
 		});
-		// 回答レコードは一覧で読んだ値を使い、読み直さない(issue #13)
-		return (await Promise.all(records.map(async ({ answerRecord, ...m }) => {
-			const resolved = await resolveAnsweredContent(env, m, cache, answerRecord);
-			if (!resolved) return null;
-			return {
-				id: m.id,
-				body: resolved.body,
-				answer: resolved.answer,
-				createdAt: m.createdAt,
-				answeredAt: m.answeredAt ?? '',
-				imageUrls: resolved.imageUrls
-			};
-		}))).filter((qa): qa is NonNullable<typeof qa> => qa !== null);
+		// 回答レコードは一覧で読んだ値を使い、読み直さない(issue #13)。読めなかった1件はプレースホルダで残す(issue #15)
+		return resolveAnsweredQAItems(env, records, cache);
 	})();
 
 	const imageUrls = resolvedContent

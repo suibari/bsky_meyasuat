@@ -16,6 +16,8 @@ type DashboardMessage = Message & {
 	imageUrls: string[];
 	sender: UserSummary | null;
 	creator: UserSummary | null;
+	// 回答済みタブで、読み取りに失敗した1件(issue #15)。本文・送信者は出さず、回答を開く・削除だけを残す
+	unavailable: boolean;
 };
 
 // 外部 fetch(サブリクエスト)の回数は、表示件数で頭打ちになるようにしている(issue #13)。
@@ -51,14 +53,19 @@ export const load: PageServerLoad = async ({ locals, platform, url }) => {
 			const enriched = await Promise.all(answered.map(async ({ answerRecord, ...m }) => {
 				// 回答済みタブはPDSのanswerレコードをread-throughで正とする（DBの本文キャッシュは使わない）。
 				const resolved = await resolveAnsweredContent(env, m, cache, answerRecord satisfies ListedAnswerRecord);
-				if (!resolved) return null;
+				if (resolved.status === 'hidden') return null;
+				if (resolved.status === 'unavailable') {
+					// 1件の読み取り失敗で一覧全体を落とさない(issue #15)。m.body・m.answer は回答レコードの写しなので消す
+					return { ...m, body: '', answer: null, imageUrls: [], sender: null, creator: null, unavailable: true };
+				}
 				return {
 					...m,
 					body: resolved.body,
 					answer: resolved.answer,
 					imageUrls: resolved.imageUrls,
 					sender: (m.senderDid && people.get(m.senderDid)) || null,
-					creator: null
+					creator: null,
+					unavailable: false
 				};
 			}));
 			return enriched.filter((m): m is NonNullable<typeof m> => m !== null);
@@ -99,7 +106,8 @@ export const load: PageServerLoad = async ({ locals, platform, url }) => {
 				body: r.resolvedQuestion.body ?? r.m.body,
 				imageUrls: r.resolvedQuestion.imageUrls ?? [],
 				sender: (senderDid && people.get(senderDid)) || null,
-				creator: tab === 'sent' ? people.get(r.m.creatorDid) ?? null : null
+				creator: tab === 'sent' ? people.get(r.m.creatorDid) ?? null : null,
+				unavailable: false
 			};
 		});
 	};

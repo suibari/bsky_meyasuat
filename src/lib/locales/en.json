@@ -184,6 +184,7 @@
 	"message.answer_error.too_long": "Answer must be 10000 characters or less",
 	"message.answer_error.server": "A server error occurred",
 	"message.answered_at": "Answered on {date}",
+	"message.unavailable": "Couldn't load this answer",
 	"message.images_expired": "Images were deleted after the retention period (90 days).",
 	"message.no_answer_yet": "Not answered yet",
 	"message.share_button": "Share",
