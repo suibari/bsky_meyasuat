@@ -7,6 +7,9 @@ const SESSION_ID = 'e2e-session';
 const APP_URL = 'http://127.0.0.1:4174';
 const LISTED_MESSAGE_ID = '00000000-0000-4000-8000-0000000000a1';
 const OTHER_SESSION_ID = 'e2e-session-other';
+// tests/e2e/fixtures.ts の ANSWER_FLOW_ID_PREFIX / ANSWER_FLOW_DELETE_FAILS_PREFIX と揃える
+const ANSWER_FLOW_ID_PREFIX = '00000000-0000-4000-8000-0000000002';
+const ANSWER_FLOW_DELETE_FAILS_PREFIX = '00000000-0000-4000-8000-00000000029';
 const USER = {
 	did: 'did:plc:e2emeyasuattestuser00000',
 	handle: 'e2e-user.test',
@@ -95,6 +98,20 @@ createServer((req, res) => {
 			}]);
 		}
 		const id = q.get('id')?.replace(/^eq\./, '');
+		// 回答の記録の E2E(issue #21)用の、テストユーザー宛ての未回答の匿名質問。
+		// 回答レコードの url から質問を探すので、ID は UUID の形にしてある
+		if (id?.startsWith(ANSWER_FLOW_ID_PREFIX)) {
+			return json(res, 200, [{
+				id,
+				creator_did: USER.did,
+				body: 'E2E回答記録: 質問',
+				image_keys: [],
+				is_read: true,
+				created_at: '2026-12-01T00:00:00.000Z',
+				question_record_uri: null,
+				answer_record_uri: null
+			}]);
+		}
 		const creatorDid = id?.startsWith('e2e-message-answered-bg') ? BG.did : USER.did;
 		return json(res, 200, id?.startsWith('e2e-message')
 			? [{
@@ -167,6 +184,12 @@ createServer((req, res) => {
 		let body = '';
 		req.on('data', (chunk) => (body += chunk));
 		req.on('end', () => json(res, 201, [{ is_read: false, created_at: new Date().toISOString(), ...JSON.parse(body) }]));
+		return;
+	}
+	// 回答の記録の E2E(issue #21): この ID の行は DB から消せない(DB の一時的な障害を模す)
+	if (req.method === 'DELETE' && table === 'messages' && q.get('id')?.startsWith(`eq.${ANSWER_FLOW_DELETE_FAILS_PREFIX}`)) {
+		req.resume();
+		req.on('end', () => json(res, 503, { code: '57014', message: 'e2e: simulated delete failure' }));
 		return;
 	}
 	// 書き込み系は受け付けるだけ

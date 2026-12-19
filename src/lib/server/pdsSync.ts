@@ -197,12 +197,16 @@ export async function getAnsweredMessageFromPdsById(
 ): Promise<Message | null> {
 	const isTarget = (rec: PdsListedRecord) => parseMessageIdFromUrl(asString(rec.value.url), appUrl) === messageId;
 	const records = await listRecordsByRepo(creatorDid, 'com.suibari.meyasuat.answer', 1000, isTarget);
+	// 同じ質問への回答レコードが重複して残っている場合は、一覧の重複除去と同じく createdAt が最も新しい1件を選ぶ
+	// (issue #21 / 監査 K4: 回答ページと一覧で別の回答が出ないように)
+	let chosen: PdsListedRecord | null = null;
 	for (const rec of records) {
 		if (!isTarget(rec)) continue;
-		const stored = await getMessageById(env, messageId);
-		return messageFromAnswerRecord(rec, stored, appUrl);
+		if (!chosen || (asString(rec.value.createdAt) ?? '').localeCompare(asString(chosen.value.createdAt) ?? '') > 0) chosen = rec;
 	}
-	return null;
+	if (!chosen) return null;
+	const stored = await getMessageById(env, messageId);
+	return messageFromAnswerRecord(chosen, stored, appUrl);
 }
 
 export async function getSentMessagesFromPds(
