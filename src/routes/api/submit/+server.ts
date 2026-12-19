@@ -1,5 +1,5 @@
 import type { RequestHandler } from './$types';
-import { json, error } from '@sveltejs/kit';
+import { json, error, isHttpError } from '@sveltejs/kit';
 import { getUserByDid, createMessage, checkRateLimit, logRateLimit, purgeRateLimitLog, PostgrestError } from '$lib/server/db.js';
 import { uploadToR2, messageImageKey, getTotalR2Bytes } from '$lib/server/r2.js';
 import { isTurnstileEnabled, verifyTurnstile } from '$lib/server/turnstile.js';
@@ -23,6 +23,26 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 type Env = App.Platform['env'];
 
+// DB の障害(2xx 以外・通信エラー)で読み書きできないときは、送信を断って 503 を返す(issue #23)。
+// 箱が無い(404)・送りすぎ(429)・サーバーの不具合(500)と区別できるよう、メッセージを固定する。
+// 画面には DB の生のエラーを出さず、ログには状態コードとエラーコードだけ残す(本文・IP は出さない)
+const DB_UNAVAILABLE_MESSAGE = 'Service temporarily unavailable';
+
+async function withDb<T>(action: string, run: () => Promise<T>): Promise<T> {
+	try {
+		return await run();
+	} catch (e) {
+		if (isHttpError(e)) throw e;
+		console.error('[submit] database unavailable', {
+			action,
+			status: e instanceof PostgrestError ? e.status ?? null : null,
+			code: e instanceof PostgrestError ? e.code ?? null : null,
+			error: e instanceof PostgrestError ? 'PostgrestError' : e instanceof Error ? e.message : String(e)
+		});
+		error(503, DB_UNAVAILABLE_MESSAGE);
+	}
+}
+
 async function checkTurnstileAndRateLimit(request: Request, url: URL, env: Env, turnstileToken: string, creatorDid: string): Promise<string> {
 	const ip = request.headers.get('CF-Connecting-IP') ?? '';
 	if (isTurnstileEnabled(url)) {
@@ -30,7 +50,8 @@ async function checkTurnstileAndRateLimit(request: Request, url: URL, env: Env, 
 		if (!turnstileOk) error(403, 'Turnstile verification failed');
 	}
 	const ipHash = await hashIp(ip || 'unknown', env.SESSION_SECRET);
-	const allowed = await checkRateLimit(env, ipHash, creatorDid, RATE_LIMIT_WINDOW_MS, RATE_LIMIT_MAX);
+	// 件数を確かめられないときは許可しない(fail-closed)。checkRateLimit が投げた例外を 503 にする
+	const allowed = await withDb('checkRateLimit', () => checkRateLimit(env, ipHash, creatorDid, RATE_LIMIT_WINDOW_MS, RATE_LIMIT_MAX));
 	if (!allowed) error(429, 'Rate limit exceeded');
 	return ipHash;
 }
@@ -55,11 +76,11 @@ async function handleSpaceSubmit(opts: {
 
 	const ipHash = await checkTurnstileAndRateLimit(request, url, env, turnstileToken, creatorDid);
 
-	const creator = await getUserByDid(env, creatorDid);
+	const creator = await withDb('getUserByDid', () => getUserByDid(env, creatorDid));
 	if (!creator) error(404, 'Creator not found');
 	if (creator.inbox !== 'space') error(409, 'Creator has no private inbox');
 
-	await logRateLimit(env, ipHash, creatorDid);
+	await withDb('logRateLimit', () => logRateLimit(env, ipHash, creatorDid));
 	if (ctx) ctx.waitUntil(purgeRateLimitLog(env, RATE_LIMIT_WINDOW_MS));
 	if (creator.notifyEnabled && ctx) {
 		ctx.waitUntil(notifyCreator(env, messageId, creator.did, creator.handle, creator.boxName, null));
@@ -95,8 +116,8 @@ export const POST: RequestHandler = async ({ request, platform, url, locals }) =
 	if (senderDid && senderDid !== locals.user?.did) error(401, 'Sign-in required');
 	if (imageFiles.length > 4) error(400, 'Too many images');
 
-	// 募集者存在確認
-	const creator = await getUserByDid(env, creatorDid);
+	// 募集者存在確認。DB の障害を「箱が無い」(404)にしない(issue #23)
+	const creator = await withDb('getUserByDid', () => getUserByDid(env, creatorDid));
 	if (!creator) error(404, 'Creator not found');
 	// 設定を読めない間は「記名のみ」の箱かどうか分からないので、匿名の質問は断る。
 	// 送信者が同じ画面から送り直せるよう、使い切りの Turnstile トークンを検証する前に判定する
@@ -130,6 +151,12 @@ export const POST: RequestHandler = async ({ request, platform, url, locals }) =
 		}
 	}
 
+	// レートリミットログ。保存より先に数え、数えられなければ送信を断る(fail-closed, issue #23)。
+	// 保存の後に数えると、記録に失敗したとき「保存済みなのにエラー」になり、送り直しで重複するため
+	await withDb('logRateLimit', () => logRateLimit(env, ipHash, creatorDid));
+	// 判定窓より古い行は都度削除してIPハッシュを溜めない
+	if (ctx) ctx.waitUntil(purgeRateLimitLog(env, RATE_LIMIT_WINDOW_MS));
+
 	// 画像をアップロード
 	const imageKeys: string[] = [];
 	const messageId = crypto.randomUUID();
@@ -143,22 +170,19 @@ export const POST: RequestHandler = async ({ request, platform, url, locals }) =
 	}
 
 	// メッセージ保存 (画像キーと同じ id を指定して INSERT)
-	let message;
-	try {
-		message = await createMessage(env, {
-			id: messageId,
-			creatorDid,
-			body: prefersPdsImages ? '' : body,
-			imageKeys
-		});
-	} catch (e) {
-		if (e instanceof PostgrestError && e.code === '23514') error(400, 'Message too long');
-		throw e;
-	}
-
-	// レートリミットログ。判定窓より古い行は都度削除してIPハッシュを溜めない
-	await logRateLimit(env, ipHash, creatorDid);
-	if (ctx) ctx.waitUntil(purgeRateLimitLog(env, RATE_LIMIT_WINDOW_MS));
+	const message = await withDb('createMessage', async () => {
+		try {
+			return await createMessage(env, {
+				id: messageId,
+				creatorDid,
+				body: prefersPdsImages ? '' : body,
+				imageKeys
+			});
+		} catch (e) {
+			if (e instanceof PostgrestError && e.code === '23514') error(400, 'Message too long');
+			throw e;
+		}
+	});
 
 	// Bot 通知 (fire-and-forget)
 	if (creator.notifyEnabled && ctx) {

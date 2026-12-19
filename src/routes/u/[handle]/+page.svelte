@@ -131,7 +131,10 @@
 		if (!res.ok) {
 			// 通知・レート制限を通らなかった質問は残さない(箱主には届かないまま残るのを防ぐ)
 			await deleteSpaceRecord(auth, creator.did, QUESTION_COLLECTION, written.uri.split('/').pop()!).catch(() => {});
-			errorMsg = res.status === 429 ? $t('submit.error.rate_limit') : $t('submit.error.server');
+			const reason = await res.json().catch(() => null) as { message?: string } | null;
+			errorMsg = res.status === 429 ? $t('submit.error.rate_limit') :
+				reason?.message === 'Service temporarily unavailable' ? $t('submit.error.unavailable') :
+				$t('submit.error.server');
 			return 'error';
 		}
 		return 'ok';
@@ -298,6 +301,8 @@
 					reason?.message === 'Message too long' ? $t('submit.error.too_long') :
 					reason?.message === 'Content flagged by moderation' ? $t('submit.error.moderation') :
 					reason?.message === 'Sign-in required' ? $t('submit.error.signin_required') :
+					// DB の障害などで一時的に受け付けられない(issue #23)。書いた文章は消さない
+					reason?.message === 'Service temporarily unavailable' ? $t('submit.error.unavailable') :
 					$t('submit.error.server');
 				return;
 			}
