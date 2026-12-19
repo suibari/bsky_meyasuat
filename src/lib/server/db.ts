@@ -1,4 +1,4 @@
-import { getRecordByAtUri, parseAtUri, resolveHandle } from './atproto.js';
+import { getRecordByAtUri, parseAtUri } from './atproto.js';
 import { extractCid } from './messageImages.js';
 
 export type User = {
@@ -207,16 +207,6 @@ export function getUserByDid(env: Env, did: string): Promise<User | null> {
 // 居なければ null。DB が 2xx 以外を返したら PostgrestError を投げる(issue #23)
 export function getUserByHandle(env: Env, handle: string): Promise<User | null> {
 	return findUserOrThrow(env, 'handle', handle);
-}
-
-export async function resolveCreatorByHandle(env: Env, rawHandle: string): Promise<User | null> {
-	const handle = rawHandle.replace(/^@/, '');
-	let user = await findUserOrThrow(env, 'handle', handle);
-	if (!user) {
-		const resolved = await resolveHandle(handle);
-		if (resolved) user = await findUserOrThrow(env, 'did', resolved.did);
-	}
-	return user;
 }
 
 export async function upsertUser(env: Env, user: Pick<User, 'did' | 'handle'> & Partial<User>): Promise<User> {

@@ -446,6 +446,28 @@ const SPACE_SENT_RECORDS = [
 ];
 ALL_USERS.push(SPACE);
 
+// ハンドルを変更したが、まだログインしていない箱主(DB の handle は変更前のまま。issue #19)
+const RENAMED = {
+	...USER,
+	did: 'did:plc:e2emeyasuatrenameduser00',
+	handle: 'e2e-renamed-old.test',
+	display_name: 'E2Eハンドル変更済み'
+};
+const RENAMED_NEW_HANDLE = 'e2e-renamed.test';
+// 箱を作っていないアカウント(ハンドルは解決できるが DB に居ない)
+const NOBOX_DID = 'did:plc:e2emeyasuatnoboxuser000';
+
+// ATPROTO_SERVICE_URL の resolveHandle が返す DID。載っていないハンドルは解決できない(400)
+// RENAMED は DB の handle(変更前)では解決できず、新しいハンドルで解決できる
+ALL_USERS.push(RENAMED);
+const HANDLE_TO_DID = new Map([
+	...ALL_USERS.filter((u) => u !== RENAMED).map((u) => [u.handle, u.did]),
+	[RENAMED_NEW_HANDLE, RENAMED.did],
+	['e2e-nobox.test', NOBOX_DID]
+]);
+// PLC_URL の DID ドキュメントが名乗るハンドル
+const DID_TO_HANDLE = new Map([...HANDLE_TO_DID].map(([handle, did]) => [did, handle]));
+
 function json(res, status, body, headers = {}) {
 	res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
 	res.end(JSON.stringify(body));
@@ -546,7 +568,9 @@ createServer((req, res) => {
 				answer_record_uri: null
 			}]);
 		}
-		const creatorDid = id?.startsWith('e2e-message-answered-bg') ? BG.did : USER.did;
+		const creatorDid = id?.startsWith('e2e-message-answered-bg')
+			? BG.did
+			: id?.startsWith('e2e-message-answered-renamed') ? RENAMED.did : USER.did;
 		return json(res, 200, id?.startsWith('e2e-message')
 			? [{
 				id,
@@ -560,6 +584,20 @@ createServer((req, res) => {
 				answered_at: id.startsWith('e2e-message-answered') ? '2026-01-02T00:00:00.000Z' : null
 			}]
 			: []);
+	}
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.identity.resolveHandle') {
+		const did = HANDLE_TO_DID.get(q.get('handle') ?? '');
+		return did
+			? json(res, 200, { did })
+			: json(res, 400, { error: 'InvalidRequest', message: 'Unable to resolve handle' });
+	}
+	// PLC の DID ドキュメント(DID は URL エンコードされて来る)
+	if (req.method === 'GET' && decodeURIComponent(table).startsWith('did:plc:')) {
+		const did = decodeURIComponent(table);
+		const handle = DID_TO_HANDLE.get(did);
+		return handle
+			? json(res, 200, { id: did, alsoKnownAs: [`at://${handle}`] })
+			: json(res, 404, { message: 'DID not registered' });
 	}
 	// ATPROTO_SERVICE_URL もこのモックに向けている。テストユーザーの PDS には回答レコードが無いものとして返す
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('repo') === BG.did && q.get('collection') === 'com.suibari.meyasuat.config') {
@@ -589,6 +627,10 @@ createServer((req, res) => {
 			cid: 'bafye2econfig',
 			value: { requireNamedEnabled: false, notifyEnabled: false }
 		});
+	}
+	// ハンドル変更済みの箱は、設定を読める(既定値のまま)
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('repo') === RENAMED.did && q.get('collection') === 'com.suibari.meyasuat.config') {
+		return json(res, 200, { uri: `at://${RENAMED.did}/com.suibari.meyasuat.config/self`, cid: 'bafye2econfig', value: {} });
 	}
 	// 箱主の公開 config の読み取りは常に失敗させる(PDS・AppView の一時的な障害を模す)。
 	// サーバーは inbox 等を既定値に落とすが、箱主本人はダッシュボードへ送られなければならない(issue #4)

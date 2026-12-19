@@ -1,7 +1,6 @@
 import type { PageServerLoad } from './$types';
-import { error } from '@sveltejs/kit';
-import { getUserByHandle } from '$lib/server/db.js';
-import { resolveHandle } from '$lib/server/atproto.js';
+import { error, redirect } from '@sveltejs/kit';
+import { findCreatorByHandle } from '$lib/server/creatorLookup.js';
 import { createRecordCache, getAnsweredMessagesFromPds, resolveAnsweredQAItems } from '$lib/server/pdsSync.js';
 import { isTurnstileEnabled } from '$lib/server/turnstile.js';
 
@@ -9,17 +8,11 @@ export const load: PageServerLoad = async ({ params, platform, url }) => {
 	const env = platform?.env;
 	const handle = params.handle.replace(/^@/, '');
 
-	// DB でハンドルを検索し、なければ AT Protocol で解決を試みる
-	let user = env ? await getUserByHandle(env, handle) : null;
-
-	if (!user && env) {
-		const resolved = await resolveHandle(handle);
-		if (resolved) {
-			user = await getUserByHandle(env, resolved.did);
-		}
-	}
-
+	// ハンドルを解決した DID で箱主を引く。DB のハンドルはログインまで古いままのため(issue #19)
+	const user = env ? await findCreatorByHandle(env, handle) : null;
 	if (!user) error(404, 'Creator not found');
+	// 変更前の旧ハンドルの URL は、回答ページと同じく今のハンドルの URL へ転送する
+	if (user.handle !== handle) redirect(301, `/u/${user.handle}${url.search}`);
 
 	const appUrl = env?.PUBLIC_APP_URL ?? '';
 	const turnstileSiteKey = env?.PUBLIC_TURNSTILE_SITE_KEY ?? '';

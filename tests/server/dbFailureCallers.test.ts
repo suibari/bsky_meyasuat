@@ -50,7 +50,14 @@ const verifyTurnstile = vi.hoisted(() => vi.fn());
 
 vi.mock('$lib/server/db.js', () => db);
 vi.mock('$lib/server/pdsSync.js', () => pds);
-vi.mock('$lib/server/atproto.js', () => ({ resolveHandle: vi.fn(async () => null), syncUserHandle: vi.fn() }));
+// ハンドルの解決サービスには聞けないものとする(箱主の取得は DB の結果だけで決まる。issue #19)
+vi.mock('$lib/server/atproto.js', () => ({
+	resolveHandle: vi.fn(async () => null),
+	resolveHandleDetailed: vi.fn(async () => ({ status: 'unavailable' })),
+	getHandleFromDid: vi.fn(async () => null),
+	isHandleVerifiedForDid: vi.fn(async () => false),
+	syncUserHandle: vi.fn()
+}));
 vi.mock('$lib/server/session.js', () => ({
 	cookieName: () => 'meyasuat_session',
 	parseCookieValue: async (v: string) => v,
