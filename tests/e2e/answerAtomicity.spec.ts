@@ -231,7 +231,11 @@ test.describe('回答に失敗したとき、ダッシュボードは成功し�
 		);
 		await openReply(page);
 		await page.getByRole('button', { name: '回答を投稿', exact: true }).click();
-		await expect(page.getByRole('alert')).toHaveText('この質問は、別の画面で回答済みか削除されています。一覧を更新しました。');
+		await expect(page.getByRole('alert')).toHaveText('この質問は、別の画面で回答済みか削除されています。ページを再読み込みすると最新の状態を表示します。');
+		// 一覧を読み直して行ごと知らせが消える、ということが無い
+		await page.waitForTimeout(500);
+		await expect(page.getByRole('alert')).toBeVisible();
+		await expect(page.getByPlaceholder('回答を入力してください（最大10000文字）')).toHaveValue('E2Eの回答');
 		await expect(page.getByRole('dialog')).toHaveCount(0);
 	});
 
@@ -243,5 +247,16 @@ test.describe('回答に失敗したとき、ダッシュボードは成功し�
 		await expect(page.getByPlaceholder('回答を入力してください（最大10000文字）')).toHaveValue('E2Eの回答');
 		await expect(page.getByRole('dialog')).toHaveCount(0);
 		await expect(page).toHaveURL(`${origin}/dashboard`);
+	});
+
+	test('回答ページでも、PDS に記録できなければ回答済みとして表示せず、入力を残す', async ({ page }) => {
+		// 従来は PDS に記録する前に回答済みの表示へ切り替えていたため、失敗しても回答済みに見えた
+		await page.goto(`/u/${USER_HANDLE}/m/e2e-message-answer-page-unanswered`, { waitUntil: 'networkidle' });
+		await page.locator('#answer').fill('E2Eの回答');
+		await page.getByRole('button', { name: '回答を投稿する', exact: true }).click();
+		await expect(page.getByRole('alert')).toContainText('回答を記録できませんでした。回答はまだ公開されていません。');
+		await expect(page.locator('#answer')).toHaveValue('E2Eの回答');
+		await expect(page.getByRole('button', { name: 'シェアする', exact: true })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: '回答を削除', exact: true })).toHaveCount(0);
 	});
 });

@@ -99,7 +99,7 @@
 	"dashboard.answer_placeholder": "Write your answer (up to 10000 characters)",
 	"dashboard.submit_answer": "Post answer",
 	"dashboard.answer_sending": "Posting...",
-	"dashboard.answer_error.gone": "This question has already been answered or deleted in another window. The list has been refreshed.",
+	"dashboard.answer_error.gone": "This question has already been answered or deleted in another window. Reload the page to see the latest state.",
 	"dashboard.answer_error.record": "Your answer could not be recorded and has not been published. Please try again later (retrying will not create a duplicate answer).",
 	"dashboard.answer_error.cleanup": "Your answer was published, but the question could not be removed from your inbox. Press \"Post answer\" again to retry just that step (this will not create a duplicate answer).",
 	"dashboard.answer_already_recorded": "An answer to this question had already been recorded from another window, so no new answer was recorded. The existing answer is published.",

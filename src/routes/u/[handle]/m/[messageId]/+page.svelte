@@ -148,7 +148,6 @@
 						: kind === 'record'
 							? $t('dashboard.answer_error.record')
 							: $t('message.answer_error.server');
-			if (kind === 'gone') await invalidateAll();
 		} finally {
 			submitting = false;
 		}

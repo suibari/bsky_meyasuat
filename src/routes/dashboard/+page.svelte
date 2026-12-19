@@ -393,9 +393,9 @@
 			}
 		} catch (e) {
 			console.error('Failed to answer', e);
+			// 別の画面で回答・削除済み(gone)でも、ここで一覧を読み直さない。読み直すとこの質問の行ごと
+			// 知らせが消え、利用者には何が起きたか伝わらない
 			replyError = answerErrorMessage(e);
-			// 別の画面で回答・削除済みなら、一覧を今の状態にする
-			if (e instanceof AnswerFlowError && e.kind === 'gone') await invalidateAll();
 		} finally {
 			isSubmittingReply = false;
 		}
