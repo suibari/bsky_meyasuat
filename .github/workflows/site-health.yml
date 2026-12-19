@@ -1,0 +1,24 @@
+name: 公開ページの監視
+
+# 本番の公開ページと __data.json を読み、HTTP 200 のままエラーになっていないかを確かめる(issue #25)。
+# 読み取りだけで、ログインはしない。1回あたり最大8リクエスト。
+on:
+  schedule:
+    - cron: '47 0,12 * * *' # 毎日 9:47・21:47 (JST)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node scripts/check-site-health.mjs
+        env:
+          # 確かめる箱のハンドル(リポジトリの Settings → Secrets and variables → Actions → Variables)
+          SITE_HEALTH_HANDLE: ${{ vars.SITE_HEALTH_HANDLE }}
