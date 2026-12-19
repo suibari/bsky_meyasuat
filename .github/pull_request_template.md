@@ -4,6 +4,8 @@
 
 ## 確認
 
+- [ ] サーバー側で件数に比例する外部呼び出し(fetch・R2・Cache API・リダイレクトの各段)を足していない。足すなら上限を決めて `tests/server/subrequestBudget.test.ts` に加えた([docs/limits.md](../docs/limits.md))
+
 ### 仕様と実装の照合
 表示・設定・画像・通知に関わる変更では、[docs/ogp-spec-check.md](../docs/ogp-spec-check.md) を見て埋める。関係しない変更では「対象外」と書く。
 
