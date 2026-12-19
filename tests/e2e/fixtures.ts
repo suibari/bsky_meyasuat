@@ -33,6 +33,9 @@ export const LISTED_MESSAGE_ID = '00000000-0000-4000-8000-0000000000a1';
 export const ANSWER_FLOW_ID_PREFIX = '00000000-0000-4000-8000-0000000002';
 export const ANSWER_FLOW_DELETE_FAILS_PREFIX = '00000000-0000-4000-8000-00000000029';
 
+// 2時間前に作ったセッション(ハンドル同期の回数を数える。モックの POST /test/handle-sync で数え直す)
+export const STALE_SESSION_ID = 'e2e-session-stale';
+
 // src/lib/server/session.ts の makeCookieValue と同じ形式(sessionId.HMAC-SHA256のbase64url)
 export function sessionCookieValue(sessionId: string = SESSION_ID): string {
 	const sig = createHmac('sha256', SESSION_SECRET).update(sessionId).digest('base64url');

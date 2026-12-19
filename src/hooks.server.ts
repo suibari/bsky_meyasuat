@@ -3,8 +3,15 @@ import { cookieName, parseCookieValue } from '$lib/server/session.js';
 import { getSession, getUserByDid, PostgrestError } from '$lib/server/db.js';
 import { logServerError } from '$lib/server/errorLog.js';
 import { syncUserHandle } from '$lib/server/atproto.js';
+import {
+	HANDLE_CHECK_COOKIE,
+	handleCheckCookieValue,
+	markHandleChecked,
+	shouldCheckHandle
+} from '$lib/server/handleSync.js';
 
-const HOUR_MS = 60 * 60 * 1000;
+// 確認時刻の Cookie の寿命。切れても次の確認が1回走るだけ
+const HANDLE_CHECK_COOKIE_MAX_AGE_SEC = 30 * 24 * 60 * 60;
 
 type Env = App.Platform['env'];
 
@@ -46,6 +53,8 @@ export const handle: Handle = async ({ event, resolve }) => {
 	event.locals.user = null;
 	event.locals.sessionId = null;
 
+	let sessionCreatedAt: string | null = null;
+
 	// セッション Cookie を検証
 	const rawCookie = event.cookies.get(cookieName());
 	if (rawCookie && env) {
@@ -57,12 +66,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 			if (session && user) {
 				event.locals.user = user;
 				event.locals.sessionId = sessionId;
-
-				// 1時間以上アクセスがなければハンドル変更を非同期で確認
-				const createdAt = new Date(session.createdAt).getTime();
-				if (ctx && Date.now() - createdAt > HOUR_MS) {
-					ctx.waitUntil(syncUserHandle(env, user.did));
-				}
+				sessionCreatedAt = session.createdAt;
 			}
 		}
 	}
@@ -70,6 +74,32 @@ export const handle: Handle = async ({ event, resolve }) => {
 	// redirect_to 付きのときは +page.server.ts が検証して戻り先へ送るので、ここでは触らない
 	if (event.locals.user && event.url.pathname === '/' && !event.url.searchParams.has('redirect_to')) {
 		return Response.redirect(new URL('/dashboard', event.url).toString(), 302);
+	}
+
+	// ハンドル変更を、最後に確かめてから1時間以上たっていれば裏で確かめる(issue #22)。
+	// 上の / からの転送の応答には Cookie を付けられないので、転送先の表示で確かめる。
+	const user = event.locals.user;
+	if (user && env && ctx && sessionCreatedAt) {
+		const now = Date.now();
+		const cookieValue = event.cookies.get(HANDLE_CHECK_COOKIE);
+		if (shouldCheckHandle({ did: user.did, sessionCreatedAt, cookieValue, now })) {
+			markHandleChecked(user.did, now);
+			event.cookies.set(HANDLE_CHECK_COOKIE, handleCheckCookieValue(user.did, now), {
+				path: '/',
+				httpOnly: true,
+				sameSite: 'lax',
+				secure: event.url.protocol === 'https:',
+				maxAge: HANDLE_CHECK_COOKIE_MAX_AGE_SEC
+			});
+			ctx.waitUntil(
+				syncUserHandle(env, user.did).catch((e) => {
+					console.warn('[handle-sync] failed to sync handle', {
+						did: user.did,
+						error: e instanceof Error ? e.message : String(e)
+					});
+				})
+			);
+		}
 	}
 
 	return resolve(event, {

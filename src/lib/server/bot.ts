@@ -1,10 +1,10 @@
 import {
-	AtpAgent,
 	RichText,
 	ChatBskyConvoGetConvoForMembers,
 	ChatBskyConvoSendMessage
 } from '@atproto/api';
 import { getUserByDid, updateMessageBotUri } from './db.js';
+import { describeXrpcError, openBotAgent, type BotAgent } from './botSession.js';
 
 const CHAT_PROXY_DID = 'did:web:api.bsky.chat';
 
@@ -16,12 +16,46 @@ export async function notifyCreator(
 	creatorBoxName: string | null,
 	senderDid: string | null
 ): Promise<void> {
-	const agent = new AtpAgent({ service: 'https://bsky.social' });
-	await agent.login({
-		identifier: env.BOT_HANDLE,
-		password: env.BOT_APP_PASSWORD
-	});
+	// ログインの失敗(回数制限を含む)は openBotAgent がログに出す。waitUntil の中で reject させない
+	let bot: BotAgent | null;
+	try {
+		bot = await openBotAgent(env, { messageId, creatorDid });
+	} catch (e) {
+		console.error('[bot] failed to prepare the bot session', {
+			event: 'bot_open_failed',
+			messageId,
+			creatorDid,
+			...describeXrpcError(e)
+		});
+		return;
+	}
+	if (!bot) return;
 
+	try {
+		await sendNotification(bot, env, messageId, creatorDid, creatorHandle, creatorBoxName, senderDid);
+	} catch (e) {
+		console.error('[bot] notifyCreator failed unexpectedly', {
+			event: 'bot_send_failed',
+			messageId,
+			creatorDid,
+			...describeXrpcError(e)
+		});
+	} finally {
+		// 送信中の自動 refresh で新しくなったセッションを保存する
+		await bot.flush();
+	}
+}
+
+async function sendNotification(
+	bot: BotAgent,
+	env: App.Platform['env'],
+	messageId: string,
+	creatorDid: string,
+	creatorHandle: string,
+	creatorBoxName: string | null,
+	senderDid: string | null
+): Promise<void> {
+	const { agent } = bot;
 	try {
 		const profile = await agent.getProfile({ actor: creatorDid });
 		if (!profile.data.viewer?.followedBy) return;
@@ -77,10 +111,6 @@ export async function notifyCreator(
 			});
 			return;
 		}
-		console.error('[bot] notifyCreator failed unexpectedly', {
-			messageId,
-			creatorDid,
-			error: e instanceof Error ? e.message : String(e)
-		});
+		throw e;
 	}
 }
