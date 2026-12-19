@@ -22,20 +22,35 @@ const origin = `http://127.0.0.1:${E2E_PORT}`;
 
 type Outcome = { ok: true; answer: string; uri: string; alreadyRecorded: boolean } | { ok: false; kind: string };
 
-async function openTab(browser: Browser, pds: FakeAnswerPds, opts: { delayMs?: number } = {}): Promise<{ context: BrowserContext; page: Page }> {
+// 指定した数の createRecord が届くまで、どれも PDS へ通さない。全てのタブが既存の確認を終えてから
+// 作成が重なる状況を必ず作る(タイミング任せだと、後のタブが作成後に確認して素通りすることがある)
+function createBarrier(parties: number) {
+	let arrived = 0;
+	let release!: () => void;
+	const opened = new Promise<void>((r) => (release = r));
+	return async () => {
+		if (++arrived >= parties) release();
+		await Promise.race([opened, new Promise((r) => setTimeout(r, 5_000))]);
+	};
+}
+
+async function openTab(browser: Browser, pds: FakeAnswerPds, opts: { delayMs?: number; beforeCreate?: () => Promise<void> } = {}): Promise<{ context: BrowserContext; page: Page }> {
 	const context = await browser.newContext();
 	await context.addCookies([
 		{ name: 'meyasuat_session', value: sessionCookieValue(), url: origin },
 		{ name: 'lang', value: 'ja', url: origin }
 	]);
 	const page = await context.newPage();
-	await routePds(page, pds, opts.delayMs ?? 20);
+	page.on('console', (m) => {
+		if (m.text().startsWith('[e2e-answer]')) console.log(m.text());
+	});
+	await routePds(page, pds, opts.delayMs ?? 20, opts.beforeCreate);
 	await page.goto('/');
 	return { context, page };
 }
 
 // 偽 PDS を HTTP の XRPC として差し込む
-async function routePds(page: Page, pds: FakeAnswerPds, delayMs: number): Promise<void> {
+async function routePds(page: Page, pds: FakeAnswerPds, delayMs: number, beforeCreate?: () => Promise<void>): Promise<void> {
 	await page.route('**/__e2e_pds/xrpc/**', async (route) => {
 		const url = new URL(route.request().url());
 		const nsid = url.pathname.split('/').pop()!;
@@ -50,6 +65,7 @@ async function routePds(page: Page, pds: FakeAnswerPds, delayMs: number): Promis
 			if (nsid === 'com.atproto.repo.listRecords') {
 				data = (await repo.repo.listRecords({ ...params, limit: params.limit ? Number(params.limit) : undefined })).data;
 			} else if (nsid === 'com.atproto.repo.createRecord') {
+				await beforeCreate?.();
 				data = (await repo.repo.createRecord(params)).data;
 			} else if (nsid === 'com.atproto.sync.getLatestCommit') {
 				data = (await repo.sync.getLatestCommit(params)).data;
@@ -107,6 +123,8 @@ function submitInPage(page: Page, messageId: string, answer: string): Promise<Ou
 			}, { id: messageId, createdAt: '2026-12-01T00:00:00.000Z' }, answer);
 			return { ok: true as const, ...outcome };
 		} catch (e) {
+			// 失敗の詳細は戻り値を比べるときの邪魔にならないよう console に出す
+			console.log('[e2e-answer]', e instanceof flow.AnswerFlowError ? `${e.kind}: ${String(e.cause)}` : String(e));
 			return { ok: false as const, kind: e instanceof flow.AnswerFlowError ? e.kind : String(e) };
 		}
 	}, { messageId, answer, repo: USER_DID, handle: USER_HANDLE });
@@ -116,8 +134,9 @@ test.describe('回答の記録の重複防止(issue #21)', () => {
 	test('2つの端末から同時に回答しても、回答レコードは1件だけ作られる', async ({ browser }) => {
 		const pds = new FakeAnswerPds(USER_DID);
 		const messageId = `${ANSWER_FLOW_ID_PREFIX}01`;
-		const a = await openTab(browser, pds);
-		const b = await openTab(browser, pds);
+		const barrier = createBarrier(2);
+		const a = await openTab(browser, pds, { beforeCreate: barrier });
+		const b = await openTab(browser, pds, { beforeCreate: barrier });
 
 		const [ra, rb] = await Promise.all([submitInPage(a.page, messageId, '端末Aの回答'), submitInPage(b.page, messageId, '端末Bの回答')]);
 
@@ -129,8 +148,8 @@ test.describe('回答の記録の重複防止(issue #21)', () => {
 			expect(ra.uri).toBe(rb.uri);
 			expect(ra.answer).toBe(rb.answer);
 		}
-		// 後から来たほうは確認し直した(swapCommit で1回断られた)
-		expect(pds.calls.createRecord).toBeGreaterThanOrEqual(2);
+		// 両方が作成まで進み、後のほうは swapCommit で断られて確認し直した
+		expect(pds.calls.createRecord).toBe(2);
 		await a.context.close();
 		await b.context.close();
 	});

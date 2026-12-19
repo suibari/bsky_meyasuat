@@ -207,6 +207,18 @@ describe('submitAnswer: 公開の受信箱の質問への回答(各段の途中�
 		expect(pds.countFor(MSG)).toBe(1);
 	});
 
+	it('fetch を deps のメソッドとして呼ばない(ブラウザのネイティブの fetch は Illegal invocation になる)', async () => {
+		const state = { rowExists: true, answerRefFailures: 0, answerRefCalls: [] as string[] };
+		const server = fakeServer(state);
+		const strictFetch = function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+			if (this !== undefined && this !== globalThis) throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+			return server(input, init);
+		} as typeof fetch;
+		const outcome = await submitAnswer({ fetch: strictFetch, getAgent: async () => pds.agent(), repo: DID, buildRecord: async (_a, answer) => answerValue(MSG, answer), retryDelayMs: 0 }, { id: MSG, createdAt: QUESTION_AT }, '回答');
+		expect(outcome.alreadyRecorded).toBe(false);
+		expect(state.rowExists).toBe(false);
+	});
+
 	it('1段目(回答できるかの確認)で質問が無ければ gone。PDS には何も書かない', async () => {
 		const state = { rowExists: false, answerRefFailures: 0, answerRefCalls: [] as string[] };
 		await expect(flow(state).submit('回答')).rejects.toMatchObject({ kind: 'gone' });

@@ -61,10 +61,14 @@ export async function submitAnswer<A extends AnswerRepoAgent>(
 	msg: { id: string; createdAt?: string | null },
 	answerText: string
 ): Promise<AnswerOutcome> {
+	// deps.fetch(...) の形で呼ぶと this が deps になり、ブラウザのネイティブの fetch は Illegal invocation で失敗する。
+	// 取り出してから呼ぶ(開発サーバーでは SvelteKit が window.fetch を包むので気づけない)
+	const doFetch = deps.fetch;
+
 	// 1. 回答できる質問か
 	let res: Response;
 	try {
-		res = await deps.fetch(`/api/messages/${msg.id}/answer`, {
+		res = await doFetch(`/api/messages/${msg.id}/answer`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ answer: answerText })
@@ -99,7 +103,7 @@ export async function submitAnswer<A extends AnswerRepoAgent>(
 	for (let i = 0; i < ANSWER_REF_ATTEMPTS; i++) {
 		if (i > 0) await new Promise((r) => setTimeout(r, deps.retryDelayMs ?? 500));
 		try {
-			const ref = await deps.fetch(`/api/messages/${msg.id}/answer-ref`, {
+			const ref = await doFetch(`/api/messages/${msg.id}/answer-ref`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ uri: recorded.uri })
