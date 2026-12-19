@@ -33,4 +33,14 @@ test('セッション作成から2時間後のリクエストを2回続けても
 	await new Promise((r) => setTimeout(r, 500));
 	const counts = (await (await request.get(`${mock}/test/handle-sync`)).json()) as Counts;
 	expect(counts).toEqual({ plc: 1, resolveHandle: 1, patchUsers: 1 });
+
+	// 2回の表示の外部 fetch の合計(同期の3回を含む)。1回の実行あたりの上限50に十分収まる
+	const requests = (await (await request.get(`${mock}/test/handle-sync-requests`)).json()) as Record<string, number>;
+	const total = Object.values(requests).reduce((a, b) => a + b, 0);
+	console.log(`[subrequests] handle sync (2 requests): total=${total} ${JSON.stringify(requests)}`);
+	expect(requests['GET sessions']).toBe(2);
+	expect(requests.plc).toBe(1);
+	expect(requests.resolveHandle).toBe(1);
+	expect(requests['PATCH users']).toBe(1);
+	expect(total).toBeLessThan(50);
 });

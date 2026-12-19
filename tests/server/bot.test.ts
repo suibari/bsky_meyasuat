@@ -254,6 +254,9 @@ describe('notifyCreator', () => {
 			expect(mocks.login).toHaveBeenCalledWith({ identifier: 'bot.example.com', password: 'app-password' });
 			expect(mocks.refreshSession).not.toHaveBeenCalled();
 			expect(mocks.sendMessage).toHaveBeenCalledTimes(3);
+			// 外部の呼び出し(サブリクエスト)は1通目だけ増える: R2 の読み取り1回・保存1回。2通目以降は0回
+			expect(r2.get).toHaveBeenCalledTimes(1);
+			expect(r2.put).toHaveBeenCalledTimes(1);
 		});
 
 		it('別の isolate でも R2 のセッションを使い、login しない', async () => {
@@ -318,6 +321,8 @@ describe('notifyCreator', () => {
 			expect(mocks.refreshSession).toHaveBeenCalledTimes(1);
 			expect(mocks.login).toHaveBeenCalledTimes(2);
 			expect(mocks.sendMessage).toHaveBeenCalledTimes(3);
+			// R2 への保存は最初の login・拒否後の login の各1回だけ(拒否の時点では保存しない)
+			expect(r2.put).toHaveBeenCalledTimes(2);
 			expect(warn).toHaveBeenCalledWith(
 				'[bot] stored session was rejected; signing in again',
 				expect.objectContaining({ event: 'bot_session_rejected', messageId: 'message-2', status: 401, error: 'ExpiredToken' })

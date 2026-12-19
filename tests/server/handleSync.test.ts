@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('$lib/server/db.js', () => ({
 	getSession: mocks.getSession,
-	getUserByDid: mocks.getUserByDid
+	getUserByDid: mocks.getUserByDid,
+	PostgrestError: class PostgrestError extends Error {}
 }));
 vi.mock('$lib/server/atproto.js', () => ({
 	syncUserHandle: mocks.syncUserHandle

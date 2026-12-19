@@ -481,6 +481,16 @@ const staleUser = () => ({
 	display_name: 'E2E古いセッション'
 });
 const handleSyncCounts = { plc: 0, resolveHandle: 0, patchUsers: 0 };
+// 古いセッションのユーザーに関わる要求をすべて数える(1回の表示の外部 fetch の合計。上限50に収まるか)
+let staleRequests = {};
+function countStaleRequest(req, url) {
+	const decoded = decodeURIComponent(req.url);
+	const stale = staleUser();
+	if (![stale.did, stale.handle, STALE_SESSION_ID].some((tag) => decoded.includes(tag))) return;
+	const table = decodeURIComponent(url.pathname.slice(1));
+	const kind = table.startsWith('xrpc/') ? table.split('.').pop() : table.startsWith('did:') || table.startsWith('plc/') ? 'plc' : `${req.method} ${table}`;
+	staleRequests[kind] = (staleRequests[kind] ?? 0) + 1;
+}
 
 function json(res, status, body, headers = {}) {
 	res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
@@ -500,6 +510,8 @@ const handler = (req, res) => {
 		if (req.method === 'POST') deepCounts = {};
 		return json(res, 200, deepCounts);
 	}
+	if (table === 'test/handle-sync-requests') return json(res, 200, staleRequests);
+	countStaleRequest(req, url);
 	// 古いセッションのユーザーのハンドル同期(PLC・resolveHandle・users PATCH)だけを数える(issue #22)。
 	// 下の DID ドキュメント・resolveHandle の汎用の応答より先に答える。
 	// PLC_URL はモックの直下(/<did>)に向けているが、/plc/<did> に向けた場合も同じに答える
@@ -526,6 +538,7 @@ const handler = (req, res) => {
 			handleSyncCounts.plc = 0;
 			handleSyncCounts.resolveHandle = 0;
 			handleSyncCounts.patchUsers = 0;
+			staleRequests = {};
 		}
 		return json(res, 200, handleSyncCounts);
 	}

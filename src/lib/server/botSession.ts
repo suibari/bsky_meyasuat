@@ -256,7 +256,8 @@ export async function openBotAgent(env: Env, logContext: BotLogContext = {}): Pr
 			await flush();
 			return result;
 		} catch (e) {
-			await flush();
+			// 拒否されたセッションの破棄('expired')は、この後の login の結果と一緒に1回で保存する
+			changed = null;
 			if (!isSessionRejected(e)) {
 				// 一時的な失敗。login しても同じく失敗しやすいので、この通知は諦める。
 				// 429 のときは再開時刻まで refresh も login もしない
