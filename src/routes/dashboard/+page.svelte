@@ -791,16 +791,18 @@
 						</QACard>
 					{/each}
 				</div>
+			{/if}
 
-				<!-- ページネーション -->
-				{#if dbMessages.length === 20}
+			<!-- ページネーション。表示から外した分(取り下げ等)でこのページが空でも、次のページへ進めるよう外に置く -->
+			{#await data.hasNextPage then hasNextPage}
+				{#if hasNextPage}
 					<div class="mt-6 text-center">
 						<a href="?tab={data.tab}&page={data.page + 1}" class="text-sm text-primary-400 hover:underline">
 							{$t('dashboard.next_page')}
 						</a>
 					</div>
 				{/if}
-			{/if}
+			{/await}
 			{/if}
 		{:catch}
 			{@render loadError()}

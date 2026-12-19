@@ -213,5 +213,36 @@ export const fakeAtproto = {
 			}
 		}
 		return out.slice(0, limit);
+	},
+
+	/**
+	 * 本物の listRecordsUntil と同じく、PDS の既定の並び(rkey の新しい順)で1回100件ずつ返し、
+	 * ページごとに enough を呼ぶ。短いページ・maxRecords で止まる。
+	 */
+	async listRecordsUntil(
+		repoDid: string,
+		collection: string,
+		maxRecords: number,
+		enough: (records: PdsListedRecord[]) => boolean
+	): Promise<PdsListedRecord[]> {
+		const all: PdsListedRecord[] = [];
+		for (const rec of pdsRecords.values()) {
+			const p = parseAtUri(rec.uri);
+			if (p && p.repo === repoDid && p.collection === collection) {
+				all.push({ uri: rec.uri, cid: rec.cid, value: rec.value });
+			}
+		}
+		const rkey = (r: PdsListedRecord) => parseAtUri(r.uri)?.rkey ?? '';
+		all.sort((a, b) => rkey(b).localeCompare(rkey(a)));
+
+		const out: PdsListedRecord[] = [];
+		while (out.length < maxRecords) {
+			const pageLimit = Math.min(100, maxRecords - out.length);
+			const page = all.slice(out.length, out.length + pageLimit);
+			calls.listRecordsByRepo += 1; // listRecords 1回(1ページ)ごとに数える
+			out.push(...page);
+			if (enough(out) || page.length < pageLimit) break;
+		}
+		return out;
 	}
 };

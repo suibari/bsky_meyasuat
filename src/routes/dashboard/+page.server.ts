@@ -29,7 +29,7 @@ export const load: PageServerLoad = async ({ locals, platform, url }) => {
 	const user = locals.user;
 	// Cookie 未送信などで user が無い場合は 500 にせず空で返す（layout が / へリダイレクト）
 	if (!user) {
-		return { messages: Promise.resolve([] as DashboardMessage[] | null), page: 0, tab: 'unread', appUrl: env?.PUBLIC_APP_URL ?? '' };
+		return { messages: Promise.resolve([] as DashboardMessage[] | null), hasNextPage: Promise.resolve(false), page: 0, tab: 'unread', appUrl: env?.PUBLIC_APP_URL ?? '' };
 	}
 	const page = Math.max(0, parseInt(url.searchParams.get('page') ?? '0', 10));
 	const tabParam = url.searchParams.get('tab');
@@ -42,6 +42,9 @@ export const load: PageServerLoad = async ({ locals, platform, url }) => {
 				: 'unread';
 	const limit = 20;
 	const cache = createRecordCache();
+	// 次のページがあるか。取り下げ・改ざんで表示から外した分があってもページ送りが止まらないよう、
+	// 外す前の件数で決める(issue #26)
+	let rawCount = 0;
 
 	const loadMessages = async (): Promise<DashboardMessage[]> => {
 		if (!env) return [];
@@ -49,6 +52,7 @@ export const load: PageServerLoad = async ({ locals, platform, url }) => {
 
 		if (tab === 'answered') {
 			const answered = await getAnsweredMessagesFromPds(env, user.did, appUrl, { limit, offset: page * limit });
+			rawCount = answered.length;
 			const people = await getUserSummariesByDids(env, answered.flatMap((m) => (m.senderDid ? [m.senderDid] : [])));
 			const enriched = await Promise.all(answered.map(async ({ answerRecord, ...m }) => {
 				// 回答済みタブはPDSのanswerレコードをread-throughで正とする（DBの本文キャッシュは使わない）。
@@ -79,6 +83,7 @@ export const load: PageServerLoad = async ({ locals, platform, url }) => {
 					unreadOnly: tab === 'unread',
 					readOnly: tab === 'read'
 				});
+		rawCount = rawMessages.length;
 		const visibleMessages = await filterMessagesByLiveQuestion(rawMessages, cache);
 		const resolvedList = await Promise.all(visibleMessages.map(async (m) => {
 			const resolvedQuestion = await resolveQuestionContent(m, cache);
@@ -120,8 +125,11 @@ export const load: PageServerLoad = async ({ locals, platform, url }) => {
 		return null;
 	});
 
+	const hasNextPage: Promise<boolean> = messages.then((m) => m !== null && rawCount === limit);
+
 	return {
 		messages,
+		hasNextPage,
 		page,
 		tab,
 		appUrl: env?.PUBLIC_APP_URL ?? ''

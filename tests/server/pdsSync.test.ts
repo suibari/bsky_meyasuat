@@ -18,6 +18,7 @@ import {
 	getAnsweredMessagesFromPds,
 	getSentMessagesFromPds,
 	isQuestionVisibleFromPds,
+	LIST_SCAN_LIMIT,
 	resolveAnsweredContent,
 	resolveQuestionContent
 } from '$lib/server/pdsSync.js';
@@ -558,5 +559,188 @@ describe('canViewMessage: 未回答メッセージの閲覧制限', () => {
 	it('回答済みは誰でも見られる', () => {
 		const answered = { ...base, answerRecordUri: 'at://did:plc:creator/com.suibari.meyasuat.answer/1' };
 		expect(canViewMessage(answered, null)).toBe(true);
+	});
+});
+
+// =============================================================================
+// ページ送り(issue #26): 100件を超えても最後まで到達でき、ページをまたいで重複・欠落しない
+// =============================================================================
+describe('一覧のページ送り(issue #26)', () => {
+	const BASE_TIME = Date.parse('2026-01-01T00:00:00.000Z');
+
+	// i が大きいほど新しい。rkey も TID と同じく作成順に増える
+	function timeAt(i: number): string {
+		return new Date(BASE_TIME + i * 60_000).toISOString();
+	}
+
+	function rkeyAt(i: number): string {
+		return `r${String(i).padStart(6, '0')}`;
+	}
+
+	/** 回答を count 件入れ、新しい順の ID を返す */
+	function seedAnswers(count: number, opts: { createdAtOf?: (i: number) => string } = {}): string[] {
+		const ids: string[] = [];
+		for (let i = 0; i < count; i++) {
+			const id = newMessageId();
+			ids.push(id);
+			seedPdsRecord({
+				uri: answerUri(rkeyAt(i)),
+				cid: nextCid(),
+				value: { answer: `回答${i}`, question: `質問${i}`, url: urlFor(id), createdAt: (opts.createdAtOf ?? timeAt)(i) }
+			});
+		}
+		return ids.reverse();
+	}
+
+	/** 送った質問を count 件入れ、新しい順の ID を返す */
+	function seedSent(count: number): string[] {
+		const ids: string[] = [];
+		for (let i = 0; i < count; i++) {
+			const id = newMessageId();
+			ids.push(id);
+			seedPdsRecord({
+				uri: questionUri(rkeyAt(i)),
+				cid: nextCid(),
+				value: { text: `質問${i}`, subject: CREATOR, url: urlFor(id), createdAt: timeAt(i) }
+			});
+		}
+		return ids.reverse();
+	}
+
+	type Lister = (offset: number, limit: number) => Promise<{ id: string }[]>;
+	const answered: Lister = (offset, limit) => getAnsweredMessagesFromPds(env, CREATOR, APP_URL, { offset, limit });
+	const sent: Lister = (offset, limit) => getSentMessagesFromPds(env, SENDER, APP_URL, { offset, limit });
+
+	/** 「次へ」と同じく、件数が limit に満たないページまで辿って全ページの ID を返す */
+	async function walkAllPages(list: Lister, limit: number): Promise<string[][]> {
+		const pages: string[][] = [];
+		for (let page = 0; page < 200; page++) {
+			const items = await list(page * limit, limit);
+			pages.push(items.map((m) => m.id));
+			if (items.length < limit) break;
+		}
+		return pages;
+	}
+
+	const cases = [
+		{ name: '回答済み', seed: seedAnswers, list: answered },
+		{ name: '送った質問', seed: seedSent, list: sent }
+	] as const;
+
+	for (const { name, seed, list } of cases) {
+		describe(name, () => {
+			for (const limit of [20, 10]) {
+				const where = limit === 20 ? 'ダッシュボード(20件/ページ)' : '箱のページ(10件/ページ)';
+
+				it(`${where}: 101件で offset 100 のページに最古の1件が出る`, async () => {
+					const ids = seed(101);
+					const page = await list(100, limit);
+					expect(page.map((m) => m.id)).toEqual([ids[100]]);
+				});
+
+				it(`${where}: ちょうど100件なら offset 100 は空、その前のページは満杯`, async () => {
+					const ids = seed(100);
+					expect(await list(100, limit)).toEqual([]);
+					const last = await list(100 - limit, limit);
+					expect(last.map((m) => m.id)).toEqual(ids.slice(100 - limit));
+				});
+
+				it(`${where}: 250件を最後まで辿ると、新しい順で重複・欠落がない`, async () => {
+					const ids = seed(250);
+					const pages = await walkAllPages(list, limit);
+					expect(pages.flat()).toEqual(ids);
+					// offset 100 以降のページも満杯で、正しい位置の件が出る
+					expect(pages[100 / limit]).toEqual(ids.slice(100, 100 + limit));
+					expect(pages.slice(0, -1).every((p) => p.length === limit)).toBe(true);
+				});
+			}
+
+			it('offset 80〜100 のページでも件数が欠けない(従来は100件で頭打ち)', async () => {
+				const ids = seed(130);
+				expect((await list(80, 20)).map((m) => m.id)).toEqual(ids.slice(80, 100));
+				expect((await list(90, 10)).map((m) => m.id)).toEqual(ids.slice(90, 100));
+				expect((await list(100, 20)).map((m) => m.id)).toEqual(ids.slice(100, 120));
+			});
+		});
+	}
+
+	it('不正なレコードが100件を超えて混ざっても、有効な分を最後まで辿れる', async () => {
+		const ids = seedAnswers(60);
+		// URL から ID が取れない回答を、有効な回答より新しい位置に150件入れる
+		for (let i = 0; i < 150; i++) {
+			seedPdsRecord({
+				uri: answerUri(`z${String(i).padStart(6, '0')}`),
+				cid: nextCid(),
+				value: { answer: '壊れた回答', question: '壊れた質問', url: 'https://example.com/other', createdAt: timeAt(1000 + i) }
+			});
+		}
+		const pages = await walkAllPages(answered, 20);
+		expect(pages.flat()).toEqual(ids);
+		expect(pages.map((p) => p.length)).toEqual([20, 20, 20, 0]);
+	});
+
+	it('除外する回答(回答ページ下部の関連一覧)は数えずに、件数を満たす', async () => {
+		const ids = seedAnswers(15);
+		const messages = await getAnsweredMessagesFromPds(env, CREATOR, APP_URL, { limit: 10, excludeId: ids[0] });
+		expect(messages.map((m) => m.id)).toEqual(ids.slice(1, 11));
+	});
+
+	it('createdAt と rkey の並びが少しずれていても、ページをまたいで重複・欠落しない', async () => {
+		// rkey の順とは逆に、隣り合う2件ずつ createdAt を入れ替える
+		const ids = seedAnswers(150, { createdAtOf: (i) => timeAt(i % 2 === 0 ? i + 1 : i - 1) });
+		const expected = [...ids];
+		for (let i = 0; i + 1 < expected.length; i += 2) {
+			[expected[i], expected[i + 1]] = [expected[i + 1]!, expected[i]!];
+		}
+		for (const limit of [10, 20]) {
+			expect((await walkAllPages(answered, limit)).flat()).toEqual(expected);
+		}
+	});
+
+	it('DB は表示する分だけまとめて引き、listRecords は必要なページまでしか読まない', async () => {
+		seedAnswers(300);
+		const counts = () => ({ listRecords: calls.listRecordsByRepo, db: calls.getMessagesByIds, dbEach: calls.getMessageById });
+
+		await answered(0, 20);
+		expect(counts()).toEqual({ listRecords: 1, db: 1, dbEach: 0 });
+
+		resetCalls();
+		// offset 100 + 20件 + 余裕20件 = 140件 → listRecords 2回
+		await answered(100, 20);
+		expect(counts()).toEqual({ listRecords: 2, db: 1, dbEach: 0 });
+
+		resetCalls();
+		seedSent(300);
+		// 送った質問も同じ。offset 200 + 20件 + 余裕20件 = 240件 → listRecords 3回
+		expect(await sent(200, 20)).toHaveLength(20);
+		expect(counts()).toEqual({ listRecords: 3, db: 1, dbEach: 0 });
+	});
+
+	it(`深いページでも listRecords は ${LIST_SCAN_LIMIT / 100} 回で頭打ちにする`, async () => {
+		const ids = seedAnswers(LIST_SCAN_LIMIT + 200);
+
+		// 上限の内側(offset 960)は正しく出る
+		expect((await answered(960, 20)).map((m) => m.id)).toEqual(ids.slice(960, 980));
+		expect(calls.listRecordsByRepo).toBe(LIST_SCAN_LIMIT / 100);
+
+		resetCalls();
+		// 上限を超えたページは空(「次へ」が出なくなる)。読む回数は増えず、DB は引かない
+		expect(await answered(LIST_SCAN_LIMIT + 100, 20)).toEqual([]);
+		expect(calls.listRecordsByRepo).toBe(LIST_SCAN_LIMIT / 100);
+		expect(calls.getMessagesByIds + calls.getMessageById).toBe(0);
+	});
+
+	it('同じ質問への回答レコードの重複は、数える前に除く(ページをまたいで重複しない)', async () => {
+		const ids = seedAnswers(120);
+		// 新しい側から30件の回答を、古い rkey・古い createdAt でもう1件ずつ記録し直したことにする
+		for (let i = 0; i < 30; i++) {
+			seedPdsRecord({
+				uri: answerUri(`a${String(i).padStart(6, '0')}`),
+				cid: nextCid(),
+				value: { answer: '古い記録', question: '古い記録', url: urlFor(ids[i]!), createdAt: timeAt(-1000 + i) }
+			});
+		}
+		const pages = await walkAllPages(answered, 20);
+		expect(pages.flat()).toEqual(ids);
 	});
 });

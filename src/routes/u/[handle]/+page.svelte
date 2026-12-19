@@ -507,13 +507,15 @@
 			creatorHref="https://bsky.app/profile/{data.creator.handle}"
 		/>
 
-		{#if answeredQA.length === 10}
-			<div class="mt-4 text-center">
-				<a href="?page={data.page + 1}" class="text-sm text-primary-400 hover:underline">
-					{$t('box.view_more')}
-				</a>
-			</div>
-		{/if}
+		{#await data.answeredHasNextPage then hasNextPage}
+			{#if hasNextPage}
+				<div class="mt-4 text-center">
+					<a href="?page={data.page + 1}" class="text-sm text-primary-400 hover:underline">
+						{$t('box.view_more')}
+					</a>
+				</div>
+			{/if}
+		{/await}
 	{:catch}
 		<p class="mt-10 text-center text-sm text-slate-500">{$t('error.generic')}</p>
 	{/await}

@@ -157,6 +157,37 @@ export async function listRecordsByRepo(
 	// 探しているレコードが見つかったら true を返すと、そのページで打ち切る
 	found?: (record: PdsListedRecord) => boolean
 ): Promise<PdsListedRecord[]> {
+	// 特定のレコードを探すときは、無いと言い切れるよう短いページでも最後まで辿り、見つかった時点で止める。
+	// 一覧のときは、要求した件数に満たなければ最後のページとみなす。
+	return scanRecords(repoDid, collection, limit, (page, _records, isShortPage) =>
+		found ? page.some(found) : isShortPage
+	);
+}
+
+/**
+ * 新しい順に、enough が true を返すまで listRecords のページを辿る(issue #26)。
+ * 一覧のページ送りで「不正なレコードを除いた件数が足りるまで」読むためのもの。
+ * 辿るのは最大 maxRecords 件まで(listRecords 1回100件なので、最大 ceil(maxRecords / 100) 回)。
+ */
+export async function listRecordsUntil(
+	repoDid: string,
+	collection: string,
+	maxRecords: number,
+	enough: (records: PdsListedRecord[]) => boolean
+): Promise<PdsListedRecord[]> {
+	// enough は読んだページごとに必ず1回呼ぶ(呼び出し側が読んだ分を順に数えられるように)
+	return scanRecords(repoDid, collection, maxRecords, (_page, records, isShortPage) =>
+		enough(records) || isShortPage
+	);
+}
+
+async function scanRecords(
+	repoDid: string,
+	collection: string,
+	limit: number,
+	// true を返すと、そのページで打ち切る。isShortPage は要求した件数に満たないページだったか
+	stop: (page: PdsListedRecord[], records: PdsListedRecord[], isShortPage: boolean) => boolean
+): Promise<PdsListedRecord[]> {
 	const records: PdsListedRecord[] = [];
 	let cursor: string | undefined;
 
@@ -182,9 +213,7 @@ export async function listRecordsByRepo(
 		records.push(...valid);
 		cursor = data.cursor;
 		// PDSは最後のページでも cursor を返すため、そのまま辿ると必ず空のページを1回余分に読む。
-		// 特定のレコードを探すときは、無いと言い切れるよう最後まで辿る代わりに見つかった時点で止める。
-		// 一覧のときは、要求した件数に満たなければ最後のページとみなす。
-		if (found ? valid.some(found) : page.length < pageLimit) break;
+		if (stop(valid, records, page.length < pageLimit)) break;
 	} while (cursor && records.length < limit);
 
 	return records.slice(0, limit);

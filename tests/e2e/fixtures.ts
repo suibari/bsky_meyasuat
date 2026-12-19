@@ -14,6 +14,14 @@ export const BG_SESSION_ID = 'e2e-session-bg';
 export const BG_HANDLE = 'e2e-bg.test';
 // 設定の読み取りを途中で失敗させられる箱(モックの POST /test/config-failure?on=1|0 で切り替える)
 export const FLAKY_HANDLE = 'e2e-flaky.test';
+// 回答・送った質問がそれぞれ105件あるアカウント(issue #26)。新しい順で5件目は取り下げ済みで一覧から外れる
+export const PAGED_SESSION_ID = 'e2e-session-paged';
+export const PAGED_HANDLE = 'e2e-paged.test';
+export const PAGED_COUNT = 105;
+// 回答・送った質問がそれぞれ1100件(すべて記名・送信者20人)の箱(issue #26: 深いページの外部 fetch の回数を数える)
+export const DEEP_SESSION_ID = 'e2e-session-deep';
+export const DEEP_HANDLE = 'e2e-deep.test';
+
 // 箱主の公開 repo にある回答済みの質問(箱のページの一覧に載る)
 export const LISTED_MESSAGE_ID = '00000000-0000-4000-8000-0000000000a1';
 
