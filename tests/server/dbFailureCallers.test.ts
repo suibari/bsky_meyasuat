@@ -64,7 +64,8 @@ vi.mock('$lib/server/session.js', () => ({
 	makeQuestionClaimToken: async () => 'claim'
 }));
 vi.mock('$lib/server/messageImages.js', () => ({ resolveMessageImageUrls: async () => [] }));
-vi.mock('$lib/server/r2.js', () => ({ uploadToR2, messageImageKey: () => 'key', getTotalR2Bytes: async () => 0 }));
+vi.mock('$lib/server/r2.js', () => ({ uploadToR2, messageImageKey: () => 'key' }));
+vi.mock('$lib/server/r2Usage.js', () => ({ loadUsage: async () => ({ estimate: 0, complete: true }), saveUsage: async () => {} }));
 vi.mock('$lib/server/turnstile.js', () => ({ isTurnstileEnabled: () => true, verifyTurnstile }));
 vi.mock('$lib/server/moderation.js', () => ({ checkModeration: async () => false }));
 vi.mock('$lib/server/bot.js', () => ({ notifyCreator: vi.fn() }));

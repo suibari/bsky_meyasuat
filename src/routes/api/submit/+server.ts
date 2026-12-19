@@ -1,7 +1,8 @@
 import type { RequestHandler } from './$types';
 import { json, error, isHttpError } from '@sveltejs/kit';
 import { getUserByDid, createMessage, checkRateLimit, logRateLimit, purgeRateLimitLog, PostgrestError } from '$lib/server/db.js';
-import { uploadToR2, messageImageKey, getTotalR2Bytes } from '$lib/server/r2.js';
+import { uploadToR2, messageImageKey } from '$lib/server/r2.js';
+import { loadUsage, saveUsage } from '$lib/server/r2Usage.js';
 import { isTurnstileEnabled, verifyTurnstile } from '$lib/server/turnstile.js';
 import { notifyCreator } from '$lib/server/bot.js';
 import { checkModeration } from '$lib/server/moderation.js';
@@ -144,11 +145,12 @@ export const POST: RequestHandler = async ({ request, platform, url, locals }) =
 	const flagged = await checkModeration(env.OPENAI_API_KEY, body, preparedImages);
 	if (flagged) error(400, 'Content flagged by moderation');
 
-	if (!prefersPdsImages && incomingTotalBytes > 0) {
-		const currentTotalBytes = await getTotalR2Bytes(env);
-		if (currentTotalBytes + incomingTotalBytes > MAX_TOTAL_R2_BYTES) {
-			error(507, 'Storage limit exceeded');
-		}
+	// R2 の合計サイズは、集計値を読んで見積もる(送信1回あたりの R2 呼び出しは件数によらず一定。r2Usage.ts)
+	const usage = !prefersPdsImages && incomingTotalBytes > 0 ? await loadUsage(env) : null;
+	if (usage && usage.estimate + incomingTotalBytes > MAX_TOTAL_R2_BYTES) {
+		// 断る場合も、進めた集計は残す
+		await saveUsage(env, usage);
+		error(507, 'Storage limit exceeded');
 	}
 
 	// レートリミットログ。保存より先に数え、数えられなければ送信を断る(fail-closed, issue #23)。
@@ -168,6 +170,7 @@ export const POST: RequestHandler = async ({ request, platform, url, locals }) =
 			imageKeys.push(key);
 		}
 	}
+	if (usage) await saveUsage(env, usage, incomingTotalBytes);
 
 	// メッセージ保存 (画像キーと同じ id を指定して INSERT)
 	const message = await withDb('createMessage', async () => {

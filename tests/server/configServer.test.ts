@@ -5,7 +5,8 @@ import { clearPdsEndpointCache } from '../../src/lib/server/atproto.js';
 
 // 箱主の公開 config を、箱主の DID ドキュメントにあるサーバーから読む(issue #17)。
 // db は本物を使い、PostgREST・PLC・各サーバーへの通信だけを差し替える。
-vi.mock('$lib/server/r2.js', () => ({ uploadToR2: vi.fn(), messageImageKey: () => 'key', getTotalR2Bytes: async () => 0 }));
+vi.mock('$lib/server/r2.js', () => ({ uploadToR2: vi.fn(), messageImageKey: () => 'key' }));
+vi.mock('$lib/server/r2Usage.js', () => ({ loadUsage: async () => ({ estimate: 0, complete: true }), saveUsage: async () => {} }));
 vi.mock('$lib/server/turnstile.js', () => ({ isTurnstileEnabled: () => false, verifyTurnstile: vi.fn() }));
 vi.mock('$lib/server/moderation.js', () => ({ checkModeration: async () => false }));
 vi.mock('$lib/server/bot.js', () => ({ notifyCreator: vi.fn() }));
