@@ -35,6 +35,8 @@ export default defineConfig({
 				E2E_WRANGLER_CONFIG: 'tests/e2e/wrangler.e2e.toml',
 				// レコードの読み取り(回答レコードの検索等)を外部の PDS ではなくモックに向ける
 				ATPROTO_SERVICE_URL: `http://127.0.0.1:${MOCK_POSTGREST_PORT}`,
+				// DID ドキュメント(今のハンドルの確認)もモックから読む
+				PLC_URL: `http://127.0.0.1:${MOCK_POSTGREST_PORT}`,
 				PUBLIC_APP_URL: baseURL,
 				PUBLIC_TURNSTILE_SITE_KEY: ''
 			},

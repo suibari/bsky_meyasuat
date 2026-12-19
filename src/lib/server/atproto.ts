@@ -12,6 +12,30 @@ export async function resolveHandle(handle: string): Promise<{ did: string } | n
 	}
 }
 
+// ハンドル解決の結果。「どのDIDも指していない」と「解決サービスに聞けなかった」を区別する。
+// 後者を前者として扱うと、解決サービスの障害中に保存済みの箱まで見つからない扱いになるため(issue #19)。
+export type HandleResolution =
+	| { status: 'resolved'; did: string }
+	| { status: 'not-found' }
+	| { status: 'unavailable' };
+
+export async function resolveHandleDetailed(handle: string): Promise<HandleResolution> {
+	try {
+		const res = await fetch(
+			`${atprotoServiceUrl()}/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(handle)}`
+		);
+		// 解決できないハンドル・ハンドルとして不正な文字列は 400(InvalidRequest)で返る
+		if (res.status === 400 || res.status === 404) return { status: 'not-found' };
+		if (!res.ok) return { status: 'unavailable' };
+		const body = await res.json() as { did?: unknown };
+		return typeof body.did === 'string' && body.did.startsWith('did:')
+			? { status: 'resolved', did: body.did }
+			: { status: 'unavailable' };
+	} catch {
+		return { status: 'unavailable' };
+	}
+}
+
 // DIDドキュメントの alsoKnownAs は本人が自由に書けるため、ハンドルを解決し直して
 // 同じDIDに戻る場合だけ本物のハンドルとみなす(他人のハンドルを名乗って /u/<handle> を乗っ取らせない)。
 export async function isHandleVerifiedForDid(handle: string, did: string): Promise<boolean> {

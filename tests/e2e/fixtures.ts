@@ -21,7 +21,11 @@ export const PAGED_COUNT = 105;
 // 回答・送った質問がそれぞれ1100件(すべて記名・送信者20人)の箱(issue #26: 深いページの外部 fetch の回数を数える)
 export const DEEP_SESSION_ID = 'e2e-session-deep';
 export const DEEP_HANDLE = 'e2e-deep.test';
-
+// ハンドルを変更したが、まだログインしていない箱主(DB の handle は変更前のまま。issue #19)
+export const RENAMED_OLD_HANDLE = 'e2e-renamed-old.test';
+export const RENAMED_NEW_HANDLE = 'e2e-renamed.test';
+// ハンドルは解決できるが、箱を作っていないアカウント
+export const NOBOX_HANDLE = 'e2e-nobox.test';
 // 箱主の公開 repo にある回答済みの質問(箱のページの一覧に載る)
 export const LISTED_MESSAGE_ID = '00000000-0000-4000-8000-0000000000a1';
 // 回答の記録の E2E(issue #21)。この接頭辞の ID は、テストユーザー宛ての未回答の匿名質問として DB にある。

@@ -34,9 +34,17 @@ vi.mock('$lib/server/db.js', async () => {
 		getUserByHandle: async (_env: unknown, handle: string) => (handle === 'alice' ? user('did:plc:creator', 'alice') : null),
 		getUserByDid: async (_env: unknown, did: string) => user(did, did === 'did:plc:creator' ? 'alice' : 'bob'),
 		getUserByDidOrThrow: async (_env: unknown, did: string) => user(did, did === 'did:plc:creator' ? 'alice' : 'bob'),
-		resolveCreatorByHandle: async (_env: unknown, handle: string) => (handle === 'alice' ? user('did:plc:creator', 'alice') : null),
 		getUserSummariesByDids: async (_env: unknown, dids: Iterable<string>) =>
 			new Map([...dids].map((did) => [did, { did, handle: 'bob', displayName: 'Bob', avatarUrl: null }]))
+	};
+});
+
+// 箱主の取得(ハンドル解決。issue #19)はこのテストの対象外なので、DB の偽実装と同じ箱主を返す
+vi.mock('$lib/server/creatorLookup.js', async () => {
+	const db = await import('$lib/server/db.js');
+	return {
+		findCreatorByHandle: (env: App.Platform['env'], handle: string) => db.getUserByHandle(env, handle),
+		currentHandleOf: async (user: { handle: string }) => user.handle
 	};
 });
 

@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import type { Message, User } from '$lib/server/db.js';
-import { getMessageById, getUserByDidOrThrow, resolveCreatorByHandle } from '$lib/server/db.js';
+import { getMessageById, getUserByDidOrThrow } from '$lib/server/db.js';
+import { findCreatorByHandle } from '$lib/server/creatorLookup.js';
 import { canViewMessage, getAnsweredMessageFromPdsById, resolveAnsweredContent, resolveQuestionContent, type ResolvedAnsweredContent } from '$lib/server/pdsSync.js';
 import { buildBlobCdnUrl } from '$lib/server/messageImages.js';
 import type { OgSpec } from '$lib/og/core.js';
@@ -15,7 +16,7 @@ function backgroundUrl(creator: User): string | null {
 }
 
 export async function resolveBoxOgSpec(env: Env, handle: string): Promise<ResolvedOgSpec> {
-	const creator = await resolveCreatorByHandle(env, handle);
+	const creator = await findCreatorByHandle(env, handle);
 	if (!creator) error(404, 'Not found');
 	return {
 		creator,
@@ -48,7 +49,7 @@ export async function resolveMessageOgSpec(
 ): Promise<ResolvedOgSpec> {
 	// 互いに依存しない問い合わせは並列にする(1往復ごとに数百ms伸び、OGP画像の応答時間の大半を占めるため)
 	const [creator, storedMessage] = await Promise.all([
-		resolveCreatorByHandle(env, handle),
+		findCreatorByHandle(env, handle),
 		getMessageById(env, messageId)
 	]);
 	if (!creator) error(404, 'Creator not found');

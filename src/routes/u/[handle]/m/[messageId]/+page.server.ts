@@ -1,7 +1,7 @@
 import type { PageServerLoad } from './$types';
 import { error, redirect } from '@sveltejs/kit';
-import { getMessageById, getUserByDid, getUserByHandle, getUserSummariesByDids } from '$lib/server/db.js';
-import { resolveHandle } from '$lib/server/atproto.js';
+import { getMessageById, getUserByDid, getUserSummariesByDids } from '$lib/server/db.js';
+import { currentHandleOf, findCreatorByHandle } from '$lib/server/creatorLookup.js';
 import { canViewMessage, createRecordCache, getAnsweredMessageFromPdsById, getAnsweredMessagesFromPds, isQuestionVisibleFromPds, resolveAnsweredContent, resolveAnsweredQAItems, resolveQuestionContent } from '$lib/server/pdsSync.js';
 import { resolveMessageImageUrls } from '$lib/server/messageImages.js';
 
@@ -19,11 +19,8 @@ export const load: PageServerLoad = async ({ params, platform, locals, url }) =>
 
 	const appUrl = env.PUBLIC_APP_URL || '';
 	const requestedHandle = params.handle.replace(/^@/, '');
-	let creator = await getUserByHandle(env, requestedHandle);
-	if (!creator) {
-		const resolved = await resolveHandle(requestedHandle);
-		if (resolved) creator = await getUserByDid(env, resolved.did);
-	}
+	// ハンドルを解決した DID で箱主を引く。creator.handle は確かめられた今のハンドル(issue #19)
+	const creator = await findCreatorByHandle(env, requestedHandle);
 	if (!creator) error(404, 'Creator not found');
 
 	let message = await getMessageById(env, params.messageId);
@@ -44,7 +41,11 @@ export const load: PageServerLoad = async ({ params, platform, locals, url }) =>
 	if (message.creatorDid !== creator.did) {
 		const actualCreator = await getUserByDid(env, message.creatorDid);
 		if (!actualCreator) error(404, 'Creator not found');
-		redirect(301, `/u/${actualCreator.handle}/m/${message.id}`);
+		// DB のハンドルは古いことがある。旧ハンドルを他人が取得した後は、DB の値へ戻すと同じ URL へ転送し続けるため、
+		// 今のハンドルを確かめ、それでも同じ URL になるなら転送しない
+		const actualHandle = await currentHandleOf(actualCreator);
+		if (actualHandle === requestedHandle.toLowerCase()) error(404, 'Creator not found');
+		redirect(301, `/u/${actualHandle}/m/${message.id}`);
 	}
 
 	const cache = createRecordCache();
