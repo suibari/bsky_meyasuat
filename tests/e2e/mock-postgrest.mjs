@@ -470,6 +470,28 @@ const HANDLE_TO_DID = new Map([
 // PLC_URL の DID ドキュメントが名乗るハンドル
 const DID_TO_HANDLE = new Map([...HANDLE_TO_DID].map(([handle, did]) => [did, handle]));
 
+// 2時間前に作ったセッション(issue #22: ハンドル同期の回数を数える)。
+// dev サーバーは isolate のメモリに確認時刻を持つので、POST /test/handle-sync で DID ごと取り替えて数え直す
+const STALE_SESSION_ID = 'e2e-session-stale';
+let staleGeneration = 0;
+const staleUser = () => ({
+	...USER,
+	did: `did:plc:e2emeyasuatstale${String(staleGeneration).padStart(8, '0')}`,
+	handle: `e2e-stale-${staleGeneration}.test`,
+	display_name: 'E2E古いセッション'
+});
+const handleSyncCounts = { plc: 0, resolveHandle: 0, patchUsers: 0 };
+// 古いセッションのユーザーに関わる要求をすべて数える(1回の表示の外部 fetch の合計。上限50に収まるか)
+let staleRequests = {};
+function countStaleRequest(req, url) {
+	const decoded = decodeURIComponent(req.url);
+	const stale = staleUser();
+	if (![stale.did, stale.handle, STALE_SESSION_ID].some((tag) => decoded.includes(tag))) return;
+	const table = decodeURIComponent(url.pathname.slice(1));
+	const kind = table.startsWith('xrpc/') ? table.split('.').pop() : table.startsWith('did:') || table.startsWith('plc/') ? 'plc' : `${req.method} ${table}`;
+	staleRequests[kind] = (staleRequests[kind] ?? 0) + 1;
+}
+
 function json(res, status, body, headers = {}) {
 	res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
 	res.end(JSON.stringify(body));
@@ -487,6 +509,38 @@ const handler = (req, res) => {
 	if (table === 'test/deep-counts') {
 		if (req.method === 'POST') deepCounts = {};
 		return json(res, 200, deepCounts);
+	}
+	if (table === 'test/handle-sync-requests') return json(res, 200, staleRequests);
+	countStaleRequest(req, url);
+	// 古いセッションのユーザーのハンドル同期(PLC・resolveHandle・users PATCH)だけを数える(issue #22)。
+	// 下の DID ドキュメント・resolveHandle の汎用の応答より先に答える。
+	// PLC_URL はモックの直下(/<did>)に向けているが、/plc/<did> に向けた場合も同じに答える
+	if (req.method === 'GET' && (table.startsWith('plc/') || decodeURIComponent(table) === staleUser().did)) {
+		const did = decodeURIComponent(table.startsWith('plc/') ? table.slice('plc/'.length) : table);
+		const stale = staleUser();
+		if (did !== stale.did) return json(res, 404, { message: 'not found' });
+		handleSyncCounts.plc++;
+		return json(res, 200, { id: did, alsoKnownAs: [`at://${stale.handle}`] });
+	}
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.identity.resolveHandle' && q.get('handle') === staleUser().handle) {
+		handleSyncCounts.resolveHandle++;
+		return json(res, 200, { did: staleUser().did });
+	}
+	if (req.method === 'PATCH' && table === 'users' && q.get('did') === `eq.${staleUser().did}`) {
+		handleSyncCounts.patchUsers++;
+		req.resume();
+		req.on('end', () => json(res, 200, []));
+		return;
+	}
+	if (table === 'test/handle-sync') {
+		if (req.method === 'POST') {
+			staleGeneration++;
+			handleSyncCounts.plc = 0;
+			handleSyncCounts.resolveHandle = 0;
+			handleSyncCounts.patchUsers = 0;
+			staleRequests = {};
+		}
+		return json(res, 200, handleSyncCounts);
 	}
 	countManyRequest(req, url);
 	countDeepRequest(req, url);
@@ -513,14 +567,15 @@ const handler = (req, res) => {
 			[PART_SESSION_ID]: PART.did,
 			[PAGED_SESSION_ID]: PAGED.did,
 			[DEEP_SESSION_ID]: DEEP.did,
-			[SPACE_SESSION_ID]: SPACE.did
+			[SPACE_SESSION_ID]: SPACE.did,
+			[STALE_SESSION_ID]: staleUser().did
 		}[sessionId] ?? null;
 		return json(res, 200, userDid
 			? [{
 				session_id: sessionId,
 				user_did: userDid,
-				// 1時間以内に作られたことにして、ハンドル同期(外部通信)を走らせない
-				created_at: new Date(now).toISOString(),
+				// 1時間以内に作られたことにして、ハンドル同期(外部通信)を走らせない。STALE だけは2時間前
+				created_at: new Date(sessionId === STALE_SESSION_ID ? now - 2 * 60 * 60 * 1000 : now).toISOString(),
 				expires_at: new Date(now + 24 * 60 * 60 * 1000).toISOString()
 			}]
 			: []);
@@ -530,7 +585,7 @@ const handler = (req, res) => {
 		// 一覧の送信者・宛先は did=in.(...) でまとめて引く
 		const dids = parseIn(q.get('did'));
 		if (dids) return json(res, 200, ALL_USERS.filter((u) => dids.includes(u.did)));
-		const hit = ALL_USERS.find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
+		const hit = [...ALL_USERS, staleUser()].find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
 		return json(res, 200, hit ? [hit] : []);
 	}
 	// e2e-message で始まるIDのメッセージは、テストユーザー宛ての匿名(R2画像なし)メッセージとして返す。
