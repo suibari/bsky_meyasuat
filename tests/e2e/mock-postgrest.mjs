@@ -48,6 +48,8 @@ const FLAKY = {
 	display_name: 'E2E設定切替'
 };
 let flakyConfigFails = false;
+// 背景つきの箱主の config の読み取り先(issue #17)。'bsky.social' / 'plc' / 'bg-pds'
+let bgConfigReads = [];
 
 // DB(PostgREST)の障害を再現する(issue #23)。他のテストと並行して動くよう、決まった ID・ハンドルにだけ 503 を返す
 // - セッション DBDOWN_SESSION_ID の読み取り
@@ -473,7 +475,7 @@ function json(res, status, body, headers = {}) {
 	res.end(JSON.stringify(body));
 }
 
-createServer((req, res) => {
+const handler = (req, res) => {
 	const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
 	const table = url.pathname.slice(1);
 	const q = url.searchParams;
@@ -592,21 +594,34 @@ createServer((req, res) => {
 			: json(res, 400, { error: 'InvalidRequest', message: 'Unable to resolve handle' });
 	}
 	// PLC の DID ドキュメント(DID は URL エンコードされて来る)。
-	// 背景つきの箱主だけ PDS(atproto_pds)をこのモック自身とし、bsky.social 以外のサーバーの箱主として
-	// config をそのサーバーから直接読む経路を通す(issue #17)。他の DID は PDS を載せないので、
-	// 従来どおり ATPROTO_SERVICE_URL(このモック)から読む
+	// 背景つきの箱主だけ PDS(atproto_pds)を http://localhost:<PORT>(このモック)とし、bsky.social 以外の
+	// サーバーの箱主として扱う(issue #17)。ATPROTO_SERVICE_URL(127.0.0.1 = bsky.social 役)はこの箱主の config に
+	// 「無い」を返し、localhost で来た読み取りにだけ返すので、「bsky.social で無い → DID ドキュメント → 箱主の PDS」
+	// の経路を通る。他の DID は PDS を載せない
 	if (req.method === 'GET' && decodeURIComponent(table).startsWith('did:plc:')) {
 		const did = decodeURIComponent(table);
 		const handle = DID_TO_HANDLE.get(did);
+		if (did === BG.did) bgConfigReads.push('plc');
 		const service = did === BG.did
-			? { service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: `http://127.0.0.1:${PORT}` }] }
+			? { service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: `http://localhost:${PORT}` }] }
 			: {};
 		return handle
 			? json(res, 200, { id: did, alsoKnownAs: [`at://${handle}`], ...service })
 			: json(res, 404, { message: 'DID not registered' });
 	}
-	// ATPROTO_SERVICE_URL もこのモックに向けている。テストユーザーの PDS には回答レコードが無いものとして返す
+	if (req.method === 'GET' && table === 'test/bg-config-reads') return json(res, 200, bgConfigReads);
+	if (req.method === 'POST' && table === 'test/bg-config-reads') {
+		bgConfigReads = [];
+		req.resume();
+		return json(res, 200, {});
+	}
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('repo') === BG.did && q.get('collection') === 'com.suibari.meyasuat.config') {
+		const atBgPds = req.headers.host?.startsWith('localhost:');
+		bgConfigReads.push(atBgPds ? 'bg-pds' : 'bsky.social');
+		// bsky.social は他のサーバーのアカウントの独自レコードに、実在してもこの形で「無い」と返す(2026-12-19 実測)
+		if (!atBgPds) {
+			return json(res, 400, { error: 'RecordNotFound', message: `Could not locate record: at://${BG.did}/com.suibari.meyasuat.config/self` });
+		}
 		return json(res, 200, {
 			uri: `at://${BG.did}/com.suibari.meyasuat.config/self`,
 			cid: 'bafye2econfig',
@@ -725,6 +740,10 @@ createServer((req, res) => {
 	// 書き込み系は受け付けるだけ
 	req.resume();
 	req.on('end', () => json(res, 201, []));
-}).listen(PORT, '127.0.0.1', () => {
+};
+createServer(handler).listen(PORT, '127.0.0.1', () => {
 	console.log(`mock postgrest listening on ${PORT}`);
 });
+// 背景つきの箱主の PDS 役(http://localhost:<PORT>)。localhost が ::1 に解決されても届くようにする。
+// IPv6 が使えない環境では 127.0.0.1 の方で届く
+createServer(handler).on('error', (e) => console.warn(`mock postgrest: not listening on [::1]:${PORT}: ${e.message}`)).listen(PORT, '::1');

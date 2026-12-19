@@ -166,11 +166,11 @@ export function clearPdsEndpointCache(): void {
 }
 
 // リポジトリの持ち主の DID ドキュメントから、レコードを読みに行くサーバーを決める。
-// bsky.social のアカウントは従来どおり atprotoServiceUrl()、それ以外は DID ドキュメントの PDS へ直接行く。
+// bsky.social のアカウントは atprotoServiceUrl()、それ以外は DID ドキュメントの PDS へ直接行く。
 // DID ドキュメントを読めなかったときは null(呼び出し側が扱いを決める)。
 export async function resolveRepoReadServiceUrl(did: string): Promise<string | null> {
-	const cached = pdsEndpointCache.get(did);
-	if (cached && cached.expiresAt > Date.now()) return cached.url;
+	const cached = cachedRepoReadServiceUrl(did);
+	if (cached) return cached;
 
 	const doc = await createDidResolver(plcUrl())(did);
 	const raw = doc ? getPdsEndpoint(doc, did) : null;
@@ -182,7 +182,48 @@ export async function resolveRepoReadServiceUrl(did: string): Promise<string | n
 	return url;
 }
 
+function cachedRepoReadServiceUrl(did: string): string | null {
+	const cached = pdsEndpointCache.get(did);
+	return cached && cached.expiresAt > Date.now() ? cached.url : null;
+}
+
 export class RepoServerUnresolvedError extends Error {}
+
+type RecordRead = { kind: 'found'; cid?: string; value?: Record<string, unknown> } | { kind: 'absent' };
+
+/**
+ * 「そのサーバーにレコードが無い」と言える応答か。言えないもの(429・5xx・本文が JSON でない 404 等)は投げる。
+ *
+ * - 400/404 で error が RecordNotFound または RepoNotFound
+ * - 400 で error が InvalidRequest、文言が "Could not find repo" / "Could not locate record"
+ *   (bsky.social は持っていない DID にこう返す。古い PDS はレコードが無いときにこう返す)
+ *
+ * 2026-12-19 に実測した bsky.social の応答: bsky.social のアカウントに無いレコード、他のサーバーのアカウントの
+ * (実在する)独自コレクションのレコード、いずれも 400 {"error":"RecordNotFound","message":"Could not locate record: ..."}
+ * で、ヘッダーも同じ。存在しない DID は 400 {"error":"InvalidRequest","message":"Could not find repo: ..."}。
+ * つまり bsky.social の「無い」だけでは、他のサーバーに有るかどうかは分からない。
+ */
+async function readRecordStrict(serviceUrl: string, parsed: ParsedAtUri): Promise<RecordRead> {
+	const query = new URLSearchParams({ repo: parsed.repo, collection: parsed.collection, rkey: parsed.rkey });
+	const res = await fetchWithRetry(`${serviceUrl}/xrpc/com.atproto.repo.getRecord?${query.toString()}`);
+
+	if (res.ok) {
+		const data = await res.json() as { cid?: string; value?: Record<string, unknown> };
+		return { kind: 'found', cid: data.cid, value: data.value };
+	}
+	if (res.status === 404 || res.status === 400) {
+		const body = await res.json().catch(() => null) as { error?: string; message?: string } | null;
+		if (body?.error === 'RecordNotFound' || body?.error === 'RepoNotFound') return { kind: 'absent' };
+		if (body?.error === 'InvalidRequest' && /could not (find repo|locate record)/i.test(body.message ?? '')) return { kind: 'absent' };
+	}
+	throw new Error(`getRecord failed: ${res.status}`);
+}
+
+function toLookupResult(read: RecordRead): PdsRecordLookupResult {
+	return read.kind === 'found'
+		? { found: true, notFound: false, cid: read.cid, value: read.value }
+		: { found: false, notFound: true };
+}
 
 async function lookupRecord(serviceUrl: string, parsed: ParsedAtUri): Promise<PdsRecordLookupResult> {
 	const query = new URLSearchParams({
@@ -222,24 +263,36 @@ export async function getRecordByAtUri(uri: string): Promise<PdsRecordLookupResu
 }
 
 /**
- * レコードを、持ち主の DID ドキュメントにあるサーバーから読む(issue #17)。
- * bsky.social 以外のサーバーのアカウントは bsky.social 経由では読めないため。
+ * 持ち主のサーバーにあるレコードを読む(issue #17)。bsky.social 以外のサーバーのアカウントの独自レコードは、
+ * bsky.social 経由では(実在しても)「無い」と返るため。
  *
- * DID ドキュメントを読めないときは従来どおり atprotoServiceUrl() で読むが、
- * そこで「無い」と返っても、本来のサーバーに無いとは言い切れないので失敗として投げる
- * (読み取りの失敗を「設定なし」と扱わない。docs/ogp-spec-check.md)。
+ * 1. まず atprotoServiceUrl()(bsky.social)で読む。有ればそれを使う(bsky.social のアカウントで
+ *    レコードがある大半の場合は、従来と同じ1回で終わる)
+ * 2. bsky.social が「無い」と返したときだけ、DID ドキュメントを引いて持ち主のサーバーを確かめる。
+ *    bsky.social のアカウントなら本当に無い。他のサーバーならそこから直接読む
+ * 3. bsky.social の読み取りが 429・5xx・通信エラー等で失敗したら、DID ドキュメントは引かずに投げる
+ *    (障害を「無い」と取り違えて余計に引かない)
+ * 4. DID ドキュメントを読めないときは、他のサーバーに有るかもしれないので「無い」と言わずに投げる
+ *    (読み取りの失敗を「設定なし」と扱わない。docs/ogp-spec-check.md)
+ *
+ * 他のサーバーだと分かった DID は、しばらく(PDS_ENDPOINT_TTL_MS)そのサーバーを直接読む。
  */
 export async function getRecordFromRepoServer(uri: string): Promise<PdsRecordLookupResult> {
 	const parsed = parseAtUri(uri);
 	if (!parsed) {
 		return { found: false, notFound: true };
 	}
-	const serviceUrl = await resolveRepoReadServiceUrl(parsed.repo);
-	if (serviceUrl) return lookupRecord(serviceUrl, parsed);
+	const bsky = atprotoServiceUrl();
+	const cached = cachedRepoReadServiceUrl(parsed.repo);
+	if (cached && cached !== bsky) return toLookupResult(await readRecordStrict(cached, parsed));
 
-	const result = await lookupRecord(atprotoServiceUrl(), parsed);
-	if (!result.found) throw new RepoServerUnresolvedError('could not resolve the repo server and the fallback had no record');
-	return result;
+	const first = await readRecordStrict(bsky, parsed);
+	if (first.kind === 'found' || cached === bsky) return toLookupResult(first);
+
+	const serviceUrl = await resolveRepoReadServiceUrl(parsed.repo);
+	if (!serviceUrl) throw new RepoServerUnresolvedError('the record was not on the default server and the repo server could not be resolved');
+	if (serviceUrl === bsky) return toLookupResult(first);
+	return toLookupResult(await readRecordStrict(serviceUrl, parsed));
 }
 
 export async function listRecordsByRepo(

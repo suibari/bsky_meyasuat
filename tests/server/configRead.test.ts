@@ -26,7 +26,7 @@ function mockFetch(configResponse: () => Response | Promise<Response>) {
 	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
 		const url = String(input);
 		if (url.startsWith(env.POSTGREST_URL)) return Response.json([userRow]);
-		// bsky.social の箱主。DID ドキュメントの読み取りは issue #17 で加わった
+		// bsky.social の箱主。bsky.social に config が無いときだけ DID ドキュメントを引く(issue #17)
 		if (url.startsWith('https://plc.directory/')) {
 			return Response.json({ id: did, service: [{ id: '#atproto_pds', serviceEndpoint: 'https://amanita.us-east.host.bsky.network' }] });
 		}
