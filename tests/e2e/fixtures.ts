@@ -22,3 +22,7 @@ export function sessionCookieValue(sessionId: string = SESSION_ID): string {
 	const sig = createHmac('sha256', SESSION_SECRET).update(sessionId).digest('base64url');
 	return `${sessionId}.${sig}`;
 }
+// 同じ質問への回答レコードが公開 repo に2件ある箱(回答の記録をやり直した場合など)
+export const DUP_SESSION_ID = 'e2e-session-dup';
+export const DUP_HANDLE = 'e2e-dup.test';
+export const DUP_MESSAGE_ID = '00000000-0000-4000-8000-0000000000a2';
