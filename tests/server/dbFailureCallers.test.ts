@@ -5,6 +5,7 @@ import { load as loadBox } from '../../src/routes/u/[handle]/+page.server.js';
 import { load as loadAnswer } from '../../src/routes/u/[handle]/m/[messageId]/+page.server.js';
 import { load as loadDashboard } from '../../src/routes/dashboard/+page.server.js';
 import { POST as submit } from '../../src/routes/api/submit/+server.js';
+import { GET as unreadCount } from '../../src/routes/api/unread-count/+server.js';
 
 // DB の障害(db.ts が PostgrestError を投げる)を、呼び出し側が「ログアウト・未読なし・箱が無い・許可」に
 // 化けさせず、エラー表示・エラー応答にする(issue #23)。DB が0件を返したときは、これまでどおり不在として扱う。
@@ -25,6 +26,7 @@ const db = vi.hoisted(() => {
 		getUserByHandle: vi.fn(),
 		getMessages: vi.fn(),
 		getMessageById: vi.fn(),
+		getUserSummariesByDids: vi.fn(async () => new Map()),
 		createMessage: vi.fn(),
 		checkRateLimit: vi.fn(),
 		logRateLimit: vi.fn(),
@@ -178,20 +180,34 @@ describe('ダッシュボード(メッセージ一覧)', () => {
 		locals: { user: USER },
 		platform,
 		url: new URL('https://app.test/dashboard')
-	} as never) as Promise<{ messages: Promise<unknown[]> }>;
+	} as never) as Promise<{ messages: Promise<unknown[] | null> }>;
 
-	it('一覧の取得が DB の障害で失敗したら、空一覧(未読なし)にせず、画面のエラー表示へ失敗を渡す', async () => {
+	// 一覧の失敗は reject ではなく null で画面へ渡す(issue #13: ストリーミングの promise の reject は
+	// 画面のハンドラより先に届き、ブラウザに未処理の reject が出るため)。画面は null で「エラーが発生しました」を出す
+	it('一覧の取得が DB の障害で失敗したら、空一覧(未読なし)にせず、画面のエラー表示へ失敗(null)を渡し、ログに残す', async () => {
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 		db.getMessages.mockRejectedValue(outage());
-		pds.countVisibleUnread.mockRejectedValue(outage());
 		const data = await load();
-		await expect(data.messages).rejects.toBeInstanceOf(db.PostgrestError);
+		await expect(data.messages).resolves.toBeNull();
+		expect(logged).toHaveBeenCalledWith(
+			'[server] failed to load dashboard messages',
+			expect.objectContaining({ name: 'PostgrestError', status: 503 })
+		);
+		logged.mockRestore();
 	});
 
 	it('一覧が無い(2xx で0件)なら、これまでどおり空一覧', async () => {
 		db.getMessages.mockResolvedValue([]);
-		pds.countVisibleUnread.mockResolvedValue(0);
 		const data = await load();
 		await expect(data.messages).resolves.toEqual([]);
+	});
+
+	it('未読バッジ(別リクエスト)も、DB の障害を0件にせず失敗にする(画面はバッジを出さない)', async () => {
+		pds.countVisibleUnread.mockRejectedValue(outage());
+		await expect(unreadCount({ locals: { user: USER }, platform } as never)).rejects.toBeInstanceOf(db.PostgrestError);
+		pds.countVisibleUnread.mockResolvedValue({ count: 0, approximate: false });
+		const res = await unreadCount({ locals: { user: USER }, platform } as never);
+		await expect(res.json()).resolves.toEqual({ count: 0, approximate: false });
 	});
 });
 

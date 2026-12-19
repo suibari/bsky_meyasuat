@@ -87,6 +87,135 @@ const DUP_ANSWERS = {
 	new: { answer: 'E2E重複: 新しい回答', createdAt: '2026-01-03T00:00:00.000Z' }
 };
 
+// ---- 回答・送った質問・記名の未読が多い箱(issue #13: 1回の表示の外部 fetch の回数を数える) ----
+// Workers の無料プランは1リクエストあたり外部 fetch 50回まで。件数に比例して増えると上限に当たる。
+// この箱に関わる要求だけを数える(DID・ハンドル・メッセージ ID・セッション ID のどれかに印が入っている)。
+const MANY_SESSION_ID = 'e2e-session-many';
+const MANY = {
+	...USER,
+	did: 'did:plc:e2emanyowner000000000000',
+	handle: 'e2e-many.test',
+	display_name: 'E2E回答多数'
+};
+// 送った質問の宛先の箱
+const MANY_RECIPIENT = {
+	...USER,
+	did: 'did:plc:e2emanyrecipient00000000',
+	handle: 'e2e-many-recipient.test',
+	display_name: 'E2E宛先の箱'
+};
+// 記名で質問した人(10人。1人が複数回質問している)
+const MANY_SENDERS = Array.from({ length: 10 }, (_, i) => ({
+	...USER,
+	did: `did:plc:e2emanysender${String(i).padStart(11, '0')}`,
+	handle: `e2e-many-sender${i}.test`,
+	display_name: `E2E送信者${i}`
+}));
+const MANY_TAGS = ['e2emany', 'e2e-many', 'bbbbbbbb', MANY_SESSION_ID];
+const manyMessageId = (n) => `bbbbbbbb-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+const manyAt = (n) => new Date(Date.UTC(2026, 1, 1, 0, n)).toISOString();
+const QUESTION = 'com.suibari.meyasuat.question';
+const ANSWER = 'com.suibari.meyasuat.answer';
+// uri → { cid, value }
+const MANY_RECORDS = new Map();
+// 公開 config は読める(他の箱のように読み取りを失敗させると、やり直しの分だけ回数が増える)
+for (const u of [MANY, MANY_RECIPIENT, ...MANY_SENDERS]) {
+	MANY_RECORDS.set(`at://${u.did}/com.suibari.meyasuat.config/self`, { cid: 'bafye2emanyconfig', value: {} });
+}
+const MANY_ANSWER_COUNT = 30;
+for (let i = 1; i <= MANY_ANSWER_COUNT; i++) {
+	const id = manyMessageId(i);
+	const url = `${APP_URL}/u/${MANY.handle}/m/${id}`;
+	const answer = { question: `E2E多数: 匿名の質問${i}`, answer: `E2E多数: 回答${i}`, url, createdAt: manyAt(i) };
+	// 偶数番目は記名の質問への回答
+	if (i % 2 === 0) {
+		const sender = MANY_SENDERS[(i / 2) % MANY_SENDERS.length];
+		const questionUri = `at://${sender.did}/${QUESTION}/many-q${i}`;
+		const cid = `bafye2emanyq${i}`;
+		MANY_RECORDS.set(questionUri, { cid, value: { text: `E2E多数: 記名の質問${i}`, subject: MANY.did, url, createdAt: manyAt(i) } });
+		Object.assign(answer, { question: `E2E多数: 記名の質問${i}`, subject: sender.did, questionRef: { uri: questionUri, cid } });
+	}
+	MANY_RECORDS.set(`at://${MANY.did}/${ANSWER}/many-a${i}`, { cid: `bafye2emanya${i}`, value: answer });
+}
+// 箱主が送った質問(25件)
+const MANY_SENT_COUNT = 25;
+for (let i = 1; i <= MANY_SENT_COUNT; i++) {
+	MANY_RECORDS.set(`at://${MANY.did}/${QUESTION}/many-sent${i}`, {
+		cid: `bafye2emanysent${i}`,
+		value: { text: `E2E多数: 送った質問${i}`, subject: MANY_RECIPIENT.did, url: `${APP_URL}/u/${MANY_RECIPIENT.handle}/m/${manyMessageId(100 + i)}`, createdAt: manyAt(i) }
+	});
+}
+// 未読: 記名40件(取り下げを確かめるのは30件まで)+ 匿名2件
+const MANY_UNREAD = [];
+for (let i = 1; i <= 40; i++) {
+	const sender = MANY_SENDERS[i % MANY_SENDERS.length];
+	const questionUri = `at://${sender.did}/${QUESTION}/many-u${i}`;
+	MANY_RECORDS.set(questionUri, { cid: `bafye2emanyu${i}`, value: { text: `E2E多数: 記名の未読${i}`, subject: MANY.did, createdAt: manyAt(i) } });
+	MANY_UNREAD.push({ id: manyMessageId(200 + i), creator_did: MANY.did, body: '', image_keys: [], is_read: false, created_at: manyAt(200 + i), question_record_uri: questionUri, answer_record_uri: null });
+}
+for (let i = 1; i <= 2; i++) {
+	MANY_UNREAD.push({ id: manyMessageId(300 + i), creator_did: MANY.did, body: `E2E多数: 匿名の未読${i}`, image_keys: [], is_read: false, created_at: manyAt(300 + i), question_record_uri: null, answer_record_uri: null });
+}
+MANY_UNREAD.sort((a, b) => b.created_at.localeCompare(a.created_at));
+
+// 回答済みタブの一覧の取得を失敗させる箱(bsky 以外のサーバーにいる等で listRecords が断られる場合を模す)
+const FAIL_SESSION_ID = 'e2e-session-fail';
+const FAIL = {
+	...USER,
+	did: 'did:plc:e2emeyasuatfailuser00000',
+	handle: 'e2e-fail.test',
+	display_name: 'E2E一覧失敗'
+};
+
+const ALL_USERS = [USER, OTHER, BG, FLAKY, MSGFAIL, RLFAIL, DUP, MANY, MANY_RECIPIENT, ...MANY_SENDERS, FAIL];
+
+// PostgREST の in フィルタ(値はダブルクォートで囲まれている)
+function parseIn(value) {
+	const matched = value?.match(/^in\.\((.*)\)$/);
+	return matched ? matched[1].split(',').map((v) => v.replace(/^"|"$/g, '')) : null;
+}
+
+let manyCounts = {};
+function countManyRequest(req, url) {
+	const decoded = decodeURIComponent(req.url);
+	if (!MANY_TAGS.some((tag) => decoded.includes(tag))) return;
+	const table = url.pathname.slice(1);
+	const kind = table.startsWith('xrpc/com.atproto.repo.getRecord')
+		? `getRecord ${url.searchParams.get('collection')?.split('.').pop()}`
+		: table.startsWith('xrpc/')
+			? table.split('.').pop()
+			: `${req.method} ${table}`;
+	manyCounts[kind] = (manyCounts[kind] ?? 0) + 1;
+}
+
+function handleMany(req, res, table, q) {
+	if (req.method !== 'GET') return false;
+	if (table === 'messages' && q.get('creator_did') === `eq.${MANY.did}`) {
+		const limit = Number(q.get('limit') ?? 20);
+		const offset = Number(q.get('offset') ?? 0);
+		const rows = q.get('is_read') === 'eq.false' ? MANY_UNREAD : [];
+		json(res, 200, rows.slice(offset, offset + limit));
+		return true;
+	}
+	if (table === 'xrpc/com.atproto.repo.getRecord') {
+		const uri = `at://${q.get('repo')}/${q.get('collection')}/${q.get('rkey')}`;
+		const hit = MANY_RECORDS.get(uri);
+		if (!hit) return false;
+		json(res, 200, { uri, cid: hit.cid, value: hit.value });
+		return true;
+	}
+	if (table === 'xrpc/com.atproto.repo.listRecords' && q.get('repo') === MANY.did) {
+		const prefix = `at://${MANY.did}/${q.get('collection')}/`;
+		const records = [...MANY_RECORDS.entries()]
+			.filter(([uri]) => uri.startsWith(prefix))
+			.map(([uri, { cid, value }]) => ({ uri, cid, value }))
+			.reverse();
+		json(res, 200, { records: records.slice(0, Number(q.get('limit') ?? 50)) });
+		return true;
+	}
+	return false;
+}
+
 function json(res, status, body, headers = {}) {
 	res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
 	res.end(JSON.stringify(body));
@@ -97,11 +226,29 @@ createServer((req, res) => {
 	const table = url.pathname.slice(1);
 	const q = url.searchParams;
 
+	if (table === 'test/many-counts') {
+		if (req.method === 'POST') manyCounts = {};
+		return json(res, 200, manyCounts);
+	}
+	countManyRequest(req, url);
+	if (handleMany(req, res, table, q)) return;
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.listRecords' && q.get('repo') === FAIL.did) {
+		return json(res, 400, { error: 'InvalidRequest', message: 'Could not find repo' });
+	}
+
 	if (req.method === 'GET' && table === 'sessions') {
 		const now = Date.now();
 		const sessionId = q.get('session_id')?.replace(/^eq\./, '');
 		if (sessionId === DBDOWN_SESSION_ID) return dbOutage(res);
-		const userDid = sessionId === SESSION_ID ? USER.did : sessionId === OTHER_SESSION_ID ? OTHER.did : sessionId === BG_SESSION_ID ? BG.did : sessionId === MSGFAIL_SESSION_ID ? MSGFAIL.did : sessionId === DUP_SESSION_ID ? DUP.did : null;
+		const userDid = {
+			[SESSION_ID]: USER.did,
+			[OTHER_SESSION_ID]: OTHER.did,
+			[BG_SESSION_ID]: BG.did,
+			[MSGFAIL_SESSION_ID]: MSGFAIL.did,
+			[DUP_SESSION_ID]: DUP.did,
+			[MANY_SESSION_ID]: MANY.did,
+			[FAIL_SESSION_ID]: FAIL.did
+		}[sessionId] ?? null;
 		return json(res, 200, userDid
 			? [{
 				session_id: sessionId,
@@ -114,7 +261,10 @@ createServer((req, res) => {
 	}
 	if (req.method === 'GET' && table === 'users') {
 		if (q.get('handle') === `eq.${DBDOWN_HANDLE}`) return dbOutage(res);
-		const hit = [USER, OTHER, BG, FLAKY, MSGFAIL, RLFAIL, DUP].find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
+		// 一覧の送信者・宛先は did=in.(...) でまとめて引く
+		const dids = parseIn(q.get('did'));
+		if (dids) return json(res, 200, ALL_USERS.filter((u) => dids.includes(u.did)));
+		const hit = ALL_USERS.find((u) => q.get('did') === `eq.${u.did}` || q.get('handle') === `eq.${u.handle}`);
 		return json(res, 200, hit ? [hit] : []);
 	}
 	// e2e-message で始まるIDのメッセージは、テストユーザー宛ての匿名(R2画像なし)メッセージとして返す。

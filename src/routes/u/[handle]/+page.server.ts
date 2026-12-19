@@ -30,8 +30,9 @@ export const load: PageServerLoad = async ({ params, platform, url }) => {
 	const answeredQA = (async () => {
 		if (!env) return [];
 		const answeredMessages = await getAnsweredMessagesFromPds(env, user.did, appUrl, { limit: 10, offset: page * 10 });
-		return (await Promise.all(answeredMessages.map(async (m) => {
-				const resolved = await resolveAnsweredContent(env, m, cache);
+		// 回答レコードは一覧で読んだ値を使い、読み直さない(issue #13)
+		return (await Promise.all(answeredMessages.map(async ({ answerRecord, ...m }) => {
+				const resolved = await resolveAnsweredContent(env, m, cache, answerRecord);
 				if (!resolved) return null;
 				return {
 					id: m.id,

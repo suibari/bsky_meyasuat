@@ -19,11 +19,32 @@ const pdsRecords = new Map<string, StoredRecord>(); // key = at-uri
 
 let cidSerial = 0;
 
+// 外部への読み取り(本物では1回ずつ fetch=Workers のサブリクエストになる)の回数。issue #13 の回帰確認用
+export const calls = {
+	getMessageById: 0,
+	getMessagesByIds: 0,
+	listRecordsByRepo: 0,
+	getRecordByAtUri: [] as string[]
+};
+
 /** 各テストの beforeEach でストアを初期化する。 */
 export function resetStores(): void {
 	messages.clear();
 	pdsRecords.clear();
 	cidSerial = 0;
+	resetCalls();
+}
+
+export function resetCalls(): void {
+	calls.getMessageById = 0;
+	calls.getMessagesByIds = 0;
+	calls.listRecordsByRepo = 0;
+	calls.getRecordByAtUri = [];
+}
+
+/** getRecordByAtUri のうち、指定のコレクションを読んだ回数。 */
+export function getRecordCallsFor(collection: string): number {
+	return calls.getRecordByAtUri.filter((uri) => parseAtUri(uri)?.collection === collection).length;
 }
 
 /** 決定的なダミーcid（実CID計算は不要。凍結判定はcid突合のみのため）。 */
@@ -107,8 +128,21 @@ export const fakeDb = {
 	},
 
 	async getMessageById(_env: Env, id: string): Promise<Message | null> {
+		calls.getMessageById += 1;
 		const m = messages.get(id);
 		return m ? { ...m } : null;
+	},
+
+	// 本物は PostgREST の in.(...) で1回(50件ごとに分ける)
+	async getMessagesByIds(_env: Env, ids: string[]): Promise<Map<string, Message>> {
+		const unique = [...new Set(ids)];
+		calls.getMessagesByIds += Math.ceil(unique.length / 50);
+		const out = new Map<string, Message>();
+		for (const id of unique) {
+			const m = messages.get(id);
+			if (m) out.set(id, { ...m });
+		}
+		return out;
 	},
 
 	async getMessages(
@@ -157,6 +191,7 @@ export const fakeAtproto = {
 	parseAtUri,
 
 	async getRecordByAtUri(uri: string): Promise<PdsRecordLookupResult> {
+		calls.getRecordByAtUri.push(uri);
 		const parsed = parseAtUri(uri);
 		if (!parsed) return { found: false, notFound: true };
 		const rec = pdsRecords.get(uri);
@@ -169,6 +204,7 @@ export const fakeAtproto = {
 		collection: string,
 		limit = 50
 	): Promise<PdsListedRecord[]> {
+		calls.listRecordsByRepo += 1;
 		const out: PdsListedRecord[] = [];
 		for (const rec of pdsRecords.values()) {
 			const p = parseAtUri(rec.uri);

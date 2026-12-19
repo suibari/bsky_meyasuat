@@ -33,7 +33,7 @@ import {
 	type PdsRecordLookupResult
 } from '$lib/server/atproto.js';
 import type { Message } from '$lib/server/db.js';
-import { getMessages, getMessageById } from '$lib/server/db.js';
+import { getMessages, getMessageById, getMessagesByIds } from '$lib/server/db.js';
 import { extractImageUrlsFromQuestionRecordValue, extractImageUrlsFromRecordValue } from '$lib/server/messageImages.js';
 import { r2KeyToUrl } from '$lib/server/r2.js';
 
@@ -127,11 +127,49 @@ export async function filterMessagesByLiveQuestion(messages: Message[], cache?: 
 	return messages.filter((_, i) => visible[i]);
 }
 
-export async function countVisibleUnread(env: Env, creatorDid: string, cache?: RecordCache): Promise<number> {
+// 未読バッジで、記名の未読質問の取り下げを確かめる件数の上限(issue #13)。
+// 1件ごとに送信者のサーバーを読むので、上限が無いと未読が多い箱でリクエストあたりの外部 fetch の上限に当たる。
+export const UNREAD_LIVE_CHECK_LIMIT = 30;
+
+export type UnreadCount = {
+	count: number;
+	// 確かめきれなかった記名の未読がある。count は「少なくともこの件数」を表す
+	approximate: boolean;
+};
+
+/**
+ * 未読バッジの件数。匿名の未読は DB の行がそのまま正なので数えるだけ。
+ * 記名の未読は取り下げを確かめるため送信者のサーバーを読むが、新しい順に maxLiveChecks 件までに留める。
+ * 確かめきれなかった分は数えず approximate を立てる(画面では「N 件以上」と出す)。
+ */
+export async function countVisibleUnread(
+	env: Env,
+	creatorDid: string,
+	cache?: RecordCache,
+	opts: { maxLiveChecks?: number } = {}
+): Promise<UnreadCount> {
+	const { maxLiveChecks = UNREAD_LIVE_CHECK_LIMIT } = opts;
 	const unread = await getMessages(env, creatorDid, { unreadOnly: true, limit: 1000 });
-	const visible = await filterMessagesByLiveQuestion(unread, cache);
-	return visible.length;
+	const needsLiveCheck = (m: Message) => !!m.senderDid && !!m.questionRecordUri;
+	const named = unread.filter(needsLiveCheck);
+	const others = unread.length - named.length;
+	const checked = named.slice(0, maxLiveChecks);
+	const visible = await filterMessagesByLiveQuestion(checked, cache);
+	return {
+		count: others + visible.length,
+		approximate: named.length > checked.length
+	};
 }
+
+// 一覧の listRecords で取得済みの回答レコード。resolveAnsweredContent に渡すと、同じレコードを読み直さない
+export type ListedAnswerRecord = {
+	cid: string;
+	value: Record<string, unknown>;
+};
+
+export type AnsweredListMessage = Message & {
+	answerRecord: ListedAnswerRecord;
+};
 
 function messageFromAnswerRecord(rec: PdsListedRecord, stored: Message | null, appUrl: string): Message | null {
 	const parsed = parseAtUri(rec.uri);
@@ -162,36 +200,52 @@ function messageFromAnswerRecord(rec: PdsListedRecord, stored: Message | null, a
 	};
 }
 
+function sortByCreatedAtDesc(records: PdsListedRecord[]): PdsListedRecord[] {
+	return records.sort((a, b) => {
+		const at = asString(a.value.createdAt) ?? '';
+		const bt = asString(b.value.createdAt) ?? '';
+		return bt.localeCompare(at);
+	});
+}
+
+/**
+ * 回答済み一覧(ダッシュボード・箱のページ・回答ページ下部)。
+ * 解析→新しい順→重複除去→表示分の切り出しを先に済ませ、DB は表示分だけを1回でまとめて引く。
+ * 返す各メッセージには listRecords で読んだ回答レコード(answerRecord)が付く。
+ * resolveAnsweredContent に渡せば回答レコードを読み直さない。画面へ返す前に取り除くこと。
+ */
 export async function getAnsweredMessagesFromPds(
 	env: Env,
 	creatorDid: string,
 	appUrl: string,
 	opts: { limit?: number; offset?: number; excludeId?: string } = {}
-): Promise<Message[]> {
+): Promise<AnsweredListMessage[]> {
 	const { limit = 10, offset = 0, excludeId } = opts;
 	const fetchLimit = Math.min(100, Math.max(limit + offset + 20, limit));
-	const records = await listRecordsByRepo(creatorDid, 'com.suibari.meyasuat.answer', fetchLimit);
-	const sorted = records.sort((a, b) => {
-		const at = asString(a.value.createdAt) ?? '';
-		const bt = asString(b.value.createdAt) ?? '';
-		return bt.localeCompare(at);
-	});
-	const out: Message[] = [];
-	const messages = await Promise.all(sorted.map(async (rec) => {
-		const messageId = parseMessageIdFromUrl(asString(rec.value.url), appUrl);
-		if (!messageId || messageId === excludeId) return null;
-		const stored = await getMessageById(env, messageId);
-		return messageFromAnswerRecord(rec, stored, appUrl);
-	}));
+	const records = sortByCreatedAtDesc(await listRecordsByRepo(creatorDid, 'com.suibari.meyasuat.answer', fetchLimit));
+
 	// 同じ質問への回答レコードが複数ある(回答の記録をやり直した等)と、一覧に同じ ID が並び、
 	// 画面の keyed each が例外で止まる。新しい順に並べてあるので、先に出た1件だけを残す。
+	// 重複を除いてから件数を数える(ページ送りがずれないように)。
 	const seen = new Set<string>();
-	for (const message of messages) {
-		if (!message || seen.has(message.id)) continue;
+	const candidates: PdsListedRecord[] = [];
+	for (const rec of records) {
+		const message = messageFromAnswerRecord(rec, null, appUrl);
+		if (!message || message.id === excludeId || seen.has(message.id)) continue;
 		seen.add(message.id);
-		out.push(message);
+		candidates.push(rec);
 	}
-	return out.slice(offset, offset + limit);
+	const page = candidates.slice(offset, offset + limit);
+	if (page.length === 0) return [];
+
+	const ids = page.map((rec) => parseMessageIdFromUrl(asString(rec.value.url), appUrl)!);
+	const stored = await getMessagesByIds(env, ids);
+	const out: AnsweredListMessage[] = [];
+	for (const [i, rec] of page.entries()) {
+		const message = messageFromAnswerRecord(rec, stored.get(ids[i]) ?? null, appUrl);
+		if (message) out.push({ ...message, answerRecord: { cid: rec.cid, value: rec.value } });
+	}
+	return out;
 }
 
 export async function getAnsweredMessageFromPdsById(
@@ -210,6 +264,9 @@ export async function getAnsweredMessageFromPdsById(
 	return null;
 }
 
+/**
+ * 送った質問の一覧。回答済み一覧と同じく、表示分を切り出してから DB を1回でまとめて引く。
+ */
 export async function getSentMessagesFromPds(
 	env: Env,
 	senderDid: string,
@@ -218,38 +275,41 @@ export async function getSentMessagesFromPds(
 ): Promise<Message[]> {
 	const { limit = 20, offset = 0 } = opts;
 	const fetchLimit = Math.min(100, Math.max(limit + offset + 20, limit));
-	const records = await listRecordsByRepo(senderDid, 'com.suibari.meyasuat.question', fetchLimit);
-	const sorted = records.sort((a, b) => {
-		const at = asString(a.value.createdAt) ?? '';
-		const bt = asString(b.value.createdAt) ?? '';
-		return bt.localeCompare(at);
-	});
-	const out: Message[] = [];
-	const messages = await Promise.all(sorted.map(async (rec) => {
+	const records = sortByCreatedAtDesc(await listRecordsByRepo(senderDid, 'com.suibari.meyasuat.question', fetchLimit));
+	const parsed: Message[] = [];
+	for (const rec of records) {
 		const text = asString(rec.value.text);
 		const subjectDid = asDid(rec.value.subject);
 		const createdAt = asString(rec.value.createdAt);
 		const messageId = parseMessageIdFromUrl(asString(rec.value.url), appUrl);
-		if (!text || !subjectDid || !createdAt || !messageId) return null;
-		const stored = await getMessageById(env, messageId);
-		return {
+		if (!text || !subjectDid || !createdAt || !messageId) continue;
+		parsed.push({
 			id: messageId,
 			creatorDid: subjectDid,
 			body: text,
-			imageKeys: stored?.imageKeys ?? [],
-			isRead: stored?.isRead ?? false,
+			imageKeys: [],
+			isRead: false,
 			createdAt,
 			answer: null,
 			answeredAt: null,
 			senderDid,
 			questionRecordUri: rec.uri,
-			answerRecordUri: stored?.answerRecordUri ?? null
-		};
-	}));
-	for (const message of messages) {
-		if (message) out.push(message);
+			answerRecordUri: null
+		});
 	}
-	return out.slice(offset, offset + limit);
+	const page = parsed.slice(offset, offset + limit);
+	if (page.length === 0) return [];
+
+	const stored = await getMessagesByIds(env, page.map((m) => m.id));
+	return page.map((m) => {
+		const row = stored.get(m.id);
+		return {
+			...m,
+			imageKeys: row?.imageKeys ?? [],
+			isRead: row?.isRead ?? false,
+			answerRecordUri: row?.answerRecordUri ?? null
+		};
+	});
 }
 
 export type ResolvedQuestionContent = {
@@ -303,16 +363,24 @@ export type ResolvedAnsweredContent = {
  * 【匿名質問】送信者にrepoが無くライブ確認できないため、回答レコード自身の
  * question フィールド（回答時点のスナップショット）が唯一の情報源となる。
  *
+ * 【回答レコード】一覧から呼ぶときは、listRecords で読んだ回答レコード(listedAnswer)を渡す。
+ * 同じリクエストの中で読んだばかりなので読み直さない(issue #13: 1件ごとに読むと外部 fetch の上限に当たる)。
+ * 回答ページ本体・OGP など一覧の値を持たない経路では渡さず、従来どおり読み直す。
+ * 記名質問のライブ取得・cid 照合は、どちらの経路でも毎回行う。
+ *
  * 戻り値が null の場合、呼び出し側は一覧からこのメッセージを除外する。
  */
 export async function resolveAnsweredContent(
 	_env: Env,
 	message: Message,
-	cache?: RecordCache
+	cache?: RecordCache,
+	listedAnswer?: ListedAnswerRecord
 ): Promise<ResolvedAnsweredContent | null> {
 	if (!message.answerRecordUri) return null;
 
-	const answerRecord = await getRecordCached(message.answerRecordUri, cache);
+	const answerRecord: PdsRecordLookupResult = listedAnswer
+		? { found: true, notFound: false, cid: listedAnswer.cid, value: listedAnswer.value }
+		: await getRecordCached(message.answerRecordUri, cache);
 	if (answerRecord.notFound) {
 		return null;
 	}

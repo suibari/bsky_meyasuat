@@ -336,6 +336,90 @@ export async function getMessageById(env: Env, id: string): Promise<Message | nu
 	return rows[0] ? toMessage(rows[0]) : null;
 }
 
+// =============================================================================
+// 一覧表示用の一括取得(issue #13)
+//
+// Cloudflare Workers(無料プラン)は1リクエストあたりの外部 fetch が50回まで。
+// 一覧の件数に比例して1件ずつ引くと上限に当たり、一覧全体が「エラーが発生しました」になる。
+// 一覧では PostgREST の `in.(...)` でまとめて引き、件数が増えても回数が増えないようにする。
+// =============================================================================
+
+// `in.(...)` に並べる件数の上限。UUID なら1回あたり約2KBに収まり、URL長の制限に当たらない。
+// 一覧の取得上限(100件)でも2回で済む。
+export const IN_FILTER_CHUNK_SIZE = 50;
+
+const UUID_PATTERN = /^[0-9a-fA-F-]{36}$/;
+const DID_PATTERN = /^did:[a-z]+:[A-Za-z0-9._:%-]+$/;
+
+function chunk<T>(items: T[], size: number): T[][] {
+	const out: T[][] = [];
+	for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+	return out;
+}
+
+// PostgREST の in フィルタ。DID は `:` `.` を含むため、値をダブルクォートで囲む
+function inFilter(values: string[]): string {
+	return `in.(${values.map((v) => `"${v}"`).join(',')})`;
+}
+
+/**
+ * メッセージを ID でまとめて引く。返り値は ID → メッセージ(DB に行が無い ID は含まれない)。
+ * DB が 2xx 以外を返したら、getMessageById と同じく PostgrestError を投げる(issue #23)。
+ * 行が無いことは「回答済みで DB から消えた」等の正常な状態なので、障害と取り違えない。
+ * DB の障害は1件ごとではなく一覧全体の障害なので、一覧ごと失敗させ、画面は「エラーが発生しました」にする。
+ */
+export async function getMessagesByIds(env: Env, ids: string[]): Promise<Map<string, Message>> {
+	const unique = [...new Set(ids)].filter((id) => UUID_PATTERN.test(id));
+	const out = new Map<string, Message>();
+	for (const part of chunk(unique, IN_FILTER_CHUNK_SIZE)) {
+		const res = await fetch(
+			`${env.POSTGREST_URL}/messages?id=${encodeURIComponent(inFilter(part))}&limit=${part.length}`,
+			{ headers: headers(env) }
+		);
+		const rows = await readRows(res, 'getMessagesByIds');
+		for (const row of rows) {
+			const message = toMessage(row);
+			out.set(message.id, message);
+		}
+	}
+	return out;
+}
+
+// 一覧の送信者・宛先の表示に要る分だけのユーザー情報(公開 config は読まない)
+export type UserSummary = {
+	did: string;
+	handle: string;
+	displayName: string | null;
+	avatarUrl: string | null;
+};
+
+/**
+ * 一覧の送信者・宛先の表示用に、ユーザーを DID でまとめて引く。返り値は DID → ユーザー情報。
+ * getUserByDid と違い、公開 config(PDS のレコード)は読まない。表示名・アバターは DB にあるため。
+ * DB に居ない DID は含まれない(getUserByDid が null を返すのと同じ)。
+ * DB が 2xx 以外を返したら PostgrestError を投げる(issue #23)。黙って空にすると、記名の質問が送信者なし(匿名)のように見える。
+ */
+export async function getUserSummariesByDids(env: Env, dids: Iterable<string>): Promise<Map<string, UserSummary>> {
+	const unique = [...new Set(dids)].filter((did) => DID_PATTERN.test(did));
+	const out = new Map<string, UserSummary>();
+	for (const part of chunk(unique, IN_FILTER_CHUNK_SIZE)) {
+		const res = await fetch(
+			`${env.POSTGREST_URL}/users?did=${encodeURIComponent(inFilter(part))}&select=did,handle,display_name,avatar_url&limit=${part.length}`,
+			{ headers: headers(env) }
+		);
+		const rows = await readRows(res, 'getUserSummariesByDids');
+		for (const row of rows) {
+			out.set(row.did as string, {
+				did: row.did as string,
+				handle: row.handle as string,
+				displayName: (row.display_name as string | null) ?? null,
+				avatarUrl: (row.avatar_url as string | null) ?? null
+			});
+		}
+	}
+	return out;
+}
+
 // 指定ユーザー宛てのメッセージに、このR2画像キーが含まれているか。
 export async function creatorOwnsImageKey(env: Env, creatorDid: string, key: string): Promise<boolean> {
 	const contains = `{${JSON.stringify(key)}}`;
