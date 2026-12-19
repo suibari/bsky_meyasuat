@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getUserByDid } from '../../src/lib/server/db.js';
+import { clearPdsEndpointCache } from '../../src/lib/server/atproto.js';
 
 // 箱主の公開 config の読み取りに失敗したとき、握りつぶさずに warn を残し、既定値に落とす(issue #4)
 const did = 'did:plc:configowner';
@@ -25,6 +26,10 @@ function mockFetch(configResponse: () => Response | Promise<Response>) {
 	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
 		const url = String(input);
 		if (url.startsWith(env.POSTGREST_URL)) return Response.json([userRow]);
+		// bsky.social の箱主。bsky.social に config が無いときだけ DID ドキュメントを引く(issue #17)
+		if (url.startsWith('https://plc.directory/')) {
+			return Response.json({ id: did, service: [{ id: '#atproto_pds', serviceEndpoint: 'https://amanita.us-east.host.bsky.network' }] });
+		}
 		if (url.includes('com.atproto.repo.getRecord')) return configResponse();
 		throw new Error(`unexpected fetch: ${url}`);
 	}));
@@ -32,6 +37,7 @@ function mockFetch(configResponse: () => Response | Promise<Response>) {
 
 let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
+	clearPdsEndpointCache();
 	warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(() => {

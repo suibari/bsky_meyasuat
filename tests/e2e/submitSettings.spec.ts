@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
-import { E2E_PORT, FLAKY_HANDLE, MOCK_POSTGREST_PORT, USER_HANDLE } from './fixtures';
+import { BG_HANDLE, E2E_PORT, FLAKY_HANDLE, MOCK_POSTGREST_PORT, USER_HANDLE } from './fixtures';
 
 const MESSAGES = {
 	ja: {
@@ -57,4 +57,26 @@ test('開いた後に設定を読めなくなっても、送信を断って知�
 	await expect(page.locator('#body')).toHaveValue('消えてほしくない質問');
 	await sendButton.click();
 	await expect(page.getByText('送信しました！')).toBeVisible();
+});
+
+// issue #17: bsky.social 以外のサーバーの箱主(モックの BG)。bsky.social 役は config に「無い」を返し、
+// DID ドキュメントの PDS 役だけが返す。そこから読めて、匿名で送れること
+test('bsky.social 以外のサーバーの箱主の箱にも、匿名で送れる', async ({ page, request }) => {
+	const reads = `http://127.0.0.1:${MOCK_POSTGREST_PORT}/test/bg-config-reads`;
+	await request.post(reads);
+	const { notice, send } = MESSAGES.ja;
+	await page.goto(`/u/${BG_HANDLE}`, { waitUntil: 'networkidle' });
+	const sendButton = page.getByRole('button', { name: send, exact: true });
+	await expect(sendButton).toBeEnabled();
+	await expect(page.getByText(notice)).toHaveCount(0);
+
+	await page.locator('#body').fill('別のサーバーの箱への匿名の質問');
+	const submitted = page.waitForResponse('**/api/submit');
+	await sendButton.click();
+	expect((await submitted).status()).toBe(200);
+	await expect(page.getByText('送信しました！')).toBeVisible();
+
+	// config は箱主の PDS から読んでいる(DID ドキュメントは Worker が覚えていれば引き直さない)
+	const log = (await (await request.get(reads)).json()) as string[];
+	expect(log).toContain('bg-pds');
 });
