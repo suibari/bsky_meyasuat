@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { enhance } from '$app/forms';
 	import { goto } from '$app/navigation';
+	import { displayNameOf } from '$lib/displayName';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import type { PageData } from './$types';
 	import LanguageSwitcher from '$lib/components/LanguageSwitcher.svelte';
@@ -130,7 +131,7 @@
 	// プレビューはブラウザで描画する(サーバーで描画するとWorkersのCPU上限を超えるため)。
 	// 名前・箱名は保存済みの値で描画する(従来のサーバー側プレビューと同じ)。
 	function previewSpecs(): { box: OgSpec; message: OgSpec } {
-		const name = data.user.displayName?.trim() || data.user.handle;
+		const name = displayNameOf(data.user);
 		const savedBoxName = data.user.boxName?.trim() || 'めやすばこ';
 		return {
 			box: {

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { t } from 'svelte-i18n';
 	import type { Snippet } from 'svelte';
+	import { avatarInitial, displayNameOf } from '$lib/displayName';
 
 	type Person = { avatarUrl: string | null; displayName: string | null; handle: string };
 
@@ -110,7 +111,7 @@
 					<div
 						class="w-6 h-6 rounded-full bg-slate-700 flex items-center justify-center text-slate-300 font-bold text-xs"
 					>
-						{(person.displayName ?? person.handle)[0].toUpperCase()}
+						{avatarInitial(displayNameOf(person))}
 					</div>
 				{/if}
 			</a>
@@ -120,11 +121,11 @@
 			<div
 				class="w-6 h-6 rounded-full bg-slate-700 flex items-center justify-center text-slate-300 font-bold text-xs"
 			>
-				{(person.displayName ?? person.handle)[0].toUpperCase()}
+				{avatarInitial(displayNameOf(person))}
 			</div>
 		{/if}
 		<span class="text-xs text-slate-400">
-			<span class="font-medium text-slate-300">{person.displayName ?? person.handle}</span>
+			<span class="font-medium text-slate-300">{displayNameOf(person)}</span>
 			(@{person.handle})
 		</span>
 	</div>

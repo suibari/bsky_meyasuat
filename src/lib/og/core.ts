@@ -2,6 +2,7 @@
 // サーバーは $lib/server/og.ts、ブラウザは $lib/client/og.ts の ensureInit を先に呼ぶこと。
 import { Renderer, initSync, type Node } from '@takumi-rs/wasm/no-bundler';
 import { getOgTheme, type OgTheme } from '../theme.js';
+import { avatarInitial, displayNameOf } from '../displayName.js';
 
 export { initSync as initTakumi };
 
@@ -118,7 +119,7 @@ function buildAvatarNode(
 			justifyContent: 'center',
 			flexShrink: 0
 		},
-		[text([...label][0].toUpperCase(), { color: colors.color, fontSize })]
+		[text(avatarInitial(label), { color: colors.color, fontSize })]
 	);
 }
 
@@ -195,7 +196,7 @@ export function buildMessageOgNode({
 	hasBackground?: boolean;
 }): Node {
 	const textSet = theme.flat;
-	const senderName = sender ? (sender.displayName ?? sender.handle) : null;
+	const senderName = sender ? displayNameOf(sender) : null;
 	const avatarColors = { background: textSet.avatarFallbackBgAlt, color: textSet.avatarFallbackFgAlt };
 
 	return buildCard(hasBackground, { justifyContent: 'space-between' }, [

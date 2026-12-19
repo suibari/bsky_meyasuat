@@ -5,6 +5,7 @@ import { findCreatorByHandle } from '$lib/server/creatorLookup.js';
 import { canViewMessage, getAnsweredMessageFromPdsById, resolveAnsweredContent, resolveQuestionContent, type ResolvedAnsweredContent } from '$lib/server/pdsSync.js';
 import { buildBlobCdnUrl } from '$lib/server/messageImages.js';
 import type { OgSpec } from '$lib/og/core.js';
+import { displayNameOf } from '$lib/displayName.js';
 
 type Env = App.Platform['env'];
 
@@ -23,7 +24,7 @@ export async function resolveBoxOgSpec(env: Env, handle: string): Promise<Resolv
 		isPublic: true,
 		spec: {
 			kind: 'box',
-			name: creator.displayName?.trim() || creator.handle,
+			name: displayNameOf(creator),
 			handle: creator.handle,
 			boxName: creator.boxName?.trim() || 'めやすばこ',
 			avatarUrl: creator.avatarUrl,
@@ -77,8 +78,12 @@ export async function resolveMessageOgSpec(
 		spec: {
 			kind: 'message',
 			body,
-			sender: sender ? { displayName: sender.displayName, handle: sender.handle, avatarUrl: sender.avatarUrl } : null,
-			creatorName: creator.displayName?.trim() || creator.handle || 'unknown',
+			// 空・空白だけの表示名は null に揃える。描画結果は同じでも spec(=保存キーのハッシュ)が変わるので、
+			// 修正前に空白の名前で描いて保存済みの画像も、次の配信で描き直される
+			sender: sender
+				? { displayName: sender.displayName?.trim() || null, handle: sender.handle, avatarUrl: sender.avatarUrl }
+				: null,
+			creatorName: displayNameOf(creator) || 'unknown',
 			boxName: creator.boxName?.trim() || 'めやすばこ',
 			creatorAvatarUrl: creator.avatarUrl,
 			colorTheme: creator.colorTheme,
