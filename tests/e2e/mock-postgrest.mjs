@@ -459,6 +459,23 @@ const RENAMED_NEW_HANDLE = 'e2e-renamed.test';
 // 箱を作っていないアカウント(ハンドルは解決できるが DB に居ない)
 const NOBOX_DID = 'did:plc:e2emeyasuatnoboxuser000';
 
+// 表示名が空文字・空白だけのアカウント(issue #24)。アイコンの有無の両方を用意する。
+// ハンドルは e2e-name-<key>.test、セッションIDは e2e-session-name-<key>
+const NAMELESS = Object.fromEntries(
+	[
+		['empty', '', null],
+		['blank', '   ', null],
+		['empty-avatar', '', `${APP_URL}/icon-192.png`],
+		['blank-avatar', '   ', `${APP_URL}/icon-192.png`]
+	].map(([key, displayName, avatarUrl], i) => [
+		key,
+		{ ...USER, did: `did:plc:e2emeyasuatnameless${i}00000`, handle: `e2e-name-${key}.test`, display_name: displayName, avatar_url: avatarUrl }
+	])
+);
+// blank と blank-avatar のように前方一致が重なるので、長いキーから見る
+const namelessByPrefix = (id, prefix) => Object.entries(NAMELESS).sort(([a], [b]) => b.length - a.length).find(([key]) => id?.startsWith(`${prefix}${key}-`))?.[1];
+ALL_USERS.push(...Object.values(NAMELESS));
+
 // ATPROTO_SERVICE_URL の resolveHandle が返す DID。載っていないハンドルは解決できない(400)
 // RENAMED は DB の handle(変更前)では解決できず、新しいハンドルで解決できる
 ALL_USERS.push(RENAMED);
@@ -568,7 +585,8 @@ const handler = (req, res) => {
 			[PAGED_SESSION_ID]: PAGED.did,
 			[DEEP_SESSION_ID]: DEEP.did,
 			[SPACE_SESSION_ID]: SPACE.did,
-			[STALE_SESSION_ID]: staleUser().did
+			[STALE_SESSION_ID]: staleUser().did,
+			...Object.fromEntries(Object.entries(NAMELESS).map(([key, u]) => [`e2e-session-name-${key}`, u.did]))
 		}[sessionId] ?? null;
 		return json(res, 200, userDid
 			? [{
@@ -625,9 +643,13 @@ const handler = (req, res) => {
 				answer_record_uri: null
 			}]);
 		}
+		// e2e-message-answered-name-<key>- は表示名の無いアカウント宛ての匿名の回答、
+		// e2e-message-answered-from-<key>- は表示名の無いアカウントからテストユーザーへの記名の回答(issue #24)
+		const namelessCreator = namelessByPrefix(id, 'e2e-message-answered-name-');
+		const namelessSender = namelessByPrefix(id, 'e2e-message-answered-from-');
 		const creatorDid = id?.startsWith('e2e-message-answered-bg')
 			? BG.did
-			: id?.startsWith('e2e-message-answered-renamed') ? RENAMED.did : USER.did;
+			: id?.startsWith('e2e-message-answered-renamed') ? RENAMED.did : namelessCreator?.did ?? USER.did;
 		return json(res, 200, id?.startsWith('e2e-message')
 			? [{
 				id,
@@ -636,7 +658,7 @@ const handler = (req, res) => {
 				image_keys: [],
 				is_read: false,
 				created_at: '2026-01-01T00:00:00.000Z',
-				question_record_uri: null,
+				question_record_uri: namelessSender ? `at://${namelessSender.did}/com.suibari.meyasuat.question/${id}` : null,
 				answer_record_uri: id.startsWith('e2e-message-answered') ? `at://${creatorDid}/com.suibari.meyasuat.answer/${id}` : null,
 				answered_at: id.startsWith('e2e-message-answered') ? '2026-01-02T00:00:00.000Z' : null
 			}]
@@ -712,6 +734,15 @@ const handler = (req, res) => {
 	// サーバーは inbox 等を既定値に落とすが、箱主本人はダッシュボードへ送られなければならない(issue #4)
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('collection') === 'com.suibari.meyasuat.config') {
 		return json(res, 502, { error: 'UpstreamFailure', message: 'e2e: simulated config read failure' });
+	}
+	// 表示名の無いアカウントが記名で送った質問のレコード(e2e-message-answered-from-<key>-)
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('collection') === 'com.suibari.meyasuat.question'
+		&& Object.values(NAMELESS).some((u) => u.did === q.get('repo'))) {
+		return json(res, 200, {
+			uri: `at://${q.get('repo')}/${q.get('collection')}/${q.get('rkey')}`,
+			cid: 'bafye2equestion',
+			value: { text: 'E2Eテスト用の記名の質問です', createdAt: '2026-01-01T00:00:00.000Z' }
+		});
 	}
 	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && q.get('repo') === DUP.did && q.get('collection') === 'com.suibari.meyasuat.answer') {
 		const rkey = q.get('rkey');

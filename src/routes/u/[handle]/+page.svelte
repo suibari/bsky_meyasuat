@@ -7,13 +7,14 @@
 	import Spinner from '$lib/components/Spinner.svelte';
 	import ToggleSwitch from '$lib/components/ToggleSwitch.svelte';
 	import QuestionTemplatePicker from '$lib/components/QuestionTemplatePicker.svelte';
+	import { avatarInitial, displayNameOf } from '$lib/displayName';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
 
 	const boxName = $derived(data.creator.boxName?.trim() || $t('dashboard.title'));
 	const ogUrl = $derived(`${data.appUrl}/api/og/u/${data.creator.handle}?v=${data.creator.ogVersion}`);
-	const creatorName = $derived(data.creator.displayName ?? data.creator.handle);
+	const creatorName = $derived(displayNameOf(data.creator));
 
 	let body = $state('');
 	let images: File[] = $state([]);
@@ -325,9 +326,9 @@
 
 <svelte:head>
 	<title>
-		{data.creator.displayName ?? data.creator.handle}{$t('submit.title', { values: { box: boxName } })} - {$t('app.name')}
+		{creatorName}{$t('submit.title', { values: { box: boxName } })} - {$t('app.name')}
 	</title>
-	<meta property="og:title" content="{data.creator.displayName ?? data.creator.handle}{$t('submit.title', { values: { box: boxName } })}" />
+	<meta property="og:title" content="{creatorName}{$t('submit.title', { values: { box: boxName } })}" />
 	<meta property="og:description" content={$t('submit.body_placeholder')} />
 	<meta property="og:image" content={ogUrl} />
 	<meta property="og:image:width" content="1200" />
@@ -344,13 +345,13 @@
 				<img src={data.creator.avatarUrl} alt="" class="w-12 h-12 rounded-full object-cover" />
 			{:else}
 				<div class="w-12 h-12 rounded-full bg-primary-900 flex items-center justify-center text-primary-300 font-bold text-lg">
-					{(data.creator.displayName ?? data.creator.handle)[0].toUpperCase()}
+					{avatarInitial(creatorName)}
 				</div>
 			{/if}
 		</a>
 		<div>
 			<p class="font-semibold text-slate-100">
-				{data.creator.displayName ?? data.creator.handle}
+				{creatorName}
 			</p>
 			<p class="text-sm text-slate-400">@{data.creator.handle}</p>
 		</div>

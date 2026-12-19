@@ -5,6 +5,7 @@
 	import { t } from 'svelte-i18n';
 	import type { LayoutData } from './$types';
 	import LanguageSwitcher from '$lib/components/LanguageSwitcher.svelte';
+	import { avatarInitial, displayNameOf } from '$lib/displayName';
 
 	let { data, children }: { data: LayoutData; children: import('svelte').Snippet } = $props();
 
@@ -45,10 +46,10 @@
 				{#if user}
 					<a href="/dashboard/settings" aria-label={$t('nav.settings')} class="block rounded-full ring-2 ring-transparent hover:ring-primary-400 transition-all">
 						{#if user.avatarUrl}
-							<img src={user.avatarUrl} alt={user.displayName ?? user.handle} class="w-7 h-7 rounded-full object-cover" />
+							<img src={user.avatarUrl} alt={displayNameOf(user)} class="w-7 h-7 rounded-full object-cover" />
 						{:else}
 							<div class="w-7 h-7 rounded-full bg-primary-900 flex items-center justify-center text-primary-300 font-bold text-xs">
-								{(user.displayName ?? user.handle)[0].toUpperCase()}
+								{avatarInitial(displayNameOf(user))}
 							</div>
 						{/if}
 					</a>

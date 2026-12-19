@@ -5,6 +5,7 @@
 	import QACard from '$lib/components/QACard.svelte';
 	import ShareModal from '$lib/components/ShareModal.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
+	import { displayNameOf } from '$lib/displayName';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -19,7 +20,7 @@
 		data.message.body.length > 30 ? data.message.body.slice(0, 30) + '…' : data.message.body
 	);
 	const titleText = $derived(
-		`${questionTitleText} - ${data.creator.displayName ?? data.creator.handle}${$t('submit.title', { values: { box: boxName } })}`
+		`${questionTitleText} - ${displayNameOf(data.creator)}${$t('submit.title', { values: { box: boxName } })}`
 	);
 
 	let answerText = $state('');
