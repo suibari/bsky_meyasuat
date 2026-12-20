@@ -37,6 +37,8 @@ export default defineConfig({
 				ATPROTO_SERVICE_URL: `http://127.0.0.1:${MOCK_POSTGREST_PORT}`,
 				// DID ドキュメント(今のハンドルの確認、箱主の config を読むサーバーの決定、ログイン中のハンドル同期)もモックから読む
 				PLC_URL: `http://127.0.0.1:${MOCK_POSTGREST_PORT}`,
+				// Discord の Webhook への送信もモックへ向ける(issue #38。登録できる URL は discord.com のまま)
+				DISCORD_API_ORIGIN: `http://127.0.0.1:${MOCK_POSTGREST_PORT}`,
 				PUBLIC_APP_URL: baseURL,
 				PUBLIC_TURNSTILE_SITE_KEY: ''
 			},

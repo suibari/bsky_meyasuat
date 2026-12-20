@@ -20,6 +20,7 @@
 		'privacy.section3_moderation',
 		'privacy.section3_turnstile',
 		'privacy.section3_dm',
+		'privacy.section3_discord',
 		'privacy.section3_config'
 	];
 </script>

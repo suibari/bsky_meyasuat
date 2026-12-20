@@ -74,6 +74,7 @@ function splitInList(raw: string): string[] {
 }
 
 function matchFilter(row: Row, column: string, expr: string): boolean {
+	if (expr.startsWith('not.')) return !matchFilter(row, column, expr.slice('not.'.length));
 	const value = row[column];
 	const dot = expr.indexOf('.');
 	const op = expr.slice(0, dot);
@@ -109,6 +110,10 @@ export class SubrequestWorld {
 	readonly edgeCache = new Map<string, Response>();
 	/** true なら、PDS の読み取り(getRecord / listRecords)は URL ごとに最初の1回だけ 503 を返す */
 	transientPds5xx = false;
+	/** Discord の Webhook に届いた POST(issue #38) */
+	readonly discordPosts: { path: string; body: Record<string, unknown>; redirect: RequestRedirect }[] = [];
+	/** Discord の Webhook の応答(既定は 204)。例外を投げると通信エラー */
+	discordRespond: () => Response = () => new Response(null, { status: 204 });
 	private failedOnce = new Set<string>();
 	private serial = 0;
 
@@ -228,6 +233,10 @@ export class SubrequestWorld {
 			return json({ results: [{ flagged: false, categories: {}, category_scores: {} }] });
 		}
 		if (url.hostname === 'challenges.cloudflare.com') return json({ success: true });
+		if (url.hostname === 'discord.com' && method === 'POST' && url.pathname.startsWith('/api/webhooks/')) {
+			this.discordPosts.push({ path: url.pathname, body: (await request.json()) as Record<string, unknown>, redirect: request.redirect });
+			return this.discordRespond();
+		}
 		throw new Error(`subrequestWorld: unexpected fetch ${method} ${url.toString()}`);
 	}
 

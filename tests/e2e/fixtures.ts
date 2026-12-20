@@ -70,3 +70,8 @@ export const SPACE_DID = 'did:plc:e2emeyasuatspaceuser0000';
 export const SPACE_HANDLE = 'e2e-space.test';
 // 送った質問(公開 repo)で、同じ url の question が2件ある質問
 export const SPACE_SENT_DUP_ID = '00000000-0000-4000-8000-0000000005e1';
+
+// Discord Webhook 通知の設定(issue #38)。モックの POST /test/discord で状態と届いた通知を消す
+export const DISCORD_SESSION_ID = 'e2e-session-discord';
+// SQL 未適用の DB(Discord の列が無い)を模す箱主
+export const DISCORD_NOCOL_SESSION_ID = 'e2e-session-discord-nocol';

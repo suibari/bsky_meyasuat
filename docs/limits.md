@@ -33,6 +33,7 @@
 | bsky.social(bot の `createSession`) | 質問が届いたときの通知 DM。**送信のたびにログインする**(#22) | 制限値は未確認 | 未確認。ログインに失敗すると通知が届かない(`waitUntil` の中なので、送信自体は成功する) |
 | PLC(plc.directory) | ハンドルの同期(hooks) | 未確認 | 未確認 |
 | OpenAI Moderation API | 質問の送信(本文・画像) | 組織の利用枠による | 未確認。失敗したら通す(フェイルオープン) |
+| Discord Webhook(discord.com) | 質問が届いたときの通知(箱主が設定した場合、#38)・設定画面のテスト送信 | Webhook ごと・チャンネルごとの制限がある(値は応答ヘッダーで返る) | 未確認。箱ごとに15分に1回までに間引き、テスト送信は30秒に1回まで。429・5xx はやり直さない。401/403/404 はその箱の通知を自動で止める |
 | Turnstile siteverify | 質問の送信 | 未確認 | 未確認 |
 | Bluesky CDN(cdn.bsky.app) | OGP の背景・アイコン、ブラウザ描画用の中継 | 未確認 | 未確認 |
 
@@ -52,7 +53,7 @@
 BUDGET_REPORT=/tmp/budget.jsonl npx vitest run tests/server/subrequestBudget.test.ts
 ```
 
-## 4. ルートごとの予算と実測(main `f4bbcc3`、予算テストでの値)
+## 4. ルートごとの予算と実測(main `f4bbcc3` + Discord 通知 #38、予算テストでの値)
 
 「ルート本体」は共通の分を除いた回数。「合計」は共通の分・Cache 保存を含む。
 
@@ -64,17 +65,20 @@ BUDGET_REPORT=/tmp/budget.jsonl npx vitest run tests/server/subrequestBudget.tes
 | `/dashboard?tab=answered` | 回答100件、記名20件 | 23 | 27 | 40 | 予算内(#13) |
 | `/dashboard?tab=unread` | 記名の未読100件 | 22 | 26 | 40 | 予算内(#13。未読件数は `/api/unread-count` に分離) |
 | `/dashboard?tab=sent` | 送った質問100件 | 23 | 27 | 40 | 予算内(#13) |
-| `/dashboard/settings` | - | 1 | 8 | 40 | 予算内 |
+| `/dashboard/settings` | - | 2 | 9 | 40 | 予算内(Discord の設定の読み取り 1。#38) |
 | `GET /api/og/u/[handle]` | 保存済みの画像あり、裏で描き直す | 11 | 13 | 40 | 予算内 |
 | `GET /api/og/u/[handle]/m/[id]` | DB に行が無く回答1000件から探す、PDS の読み取りが全て一度 5xx | 33 | 35 | 40 | 予算内(`listRecords` は最大10ページ × 再試行2回) |
 | 同上 | 記名の回答を描く、全て一度 5xx | 18 | 20 | 40 | 予算内 |
 | `GET /api/og/degraded` | 保存済みの画像1000件 | 5 | 9 | 40 | 予算内 |
 | `GET /api/og/health` | 保存済みの画像5万件、ログイン中 | 42 | 47 | 42(例外) | 予算内だが余裕なし(下の 5章) |
-| `POST /api/submit` | 匿名・画像4枚・通知あり、R2 の画像3000件 | 21 | 22 | 40 | 予算内(容量の確認は list 1ページ。#20) |
-| 同上 | 画像1枚、R2 の画像5万件 | 13 | 14 | 40 | 予算内(#20) |
+| `POST /api/submit` | 匿名・画像4枚・DM 通知あり、Discord 未設定、R2 の画像3000件 | 22 | 23 | 40 | 予算内(容量の確認は list 1ページ。#20。Discord の設定の読み取り 1) |
+| 同上 | 匿名・画像4枚・DM 通知と Discord 通知、Discord が 404 で自動で止める | 25 | 26 | 40 | 予算内(Discord の最悪の経路: 読み取り 1・送る権利の更新 1・POST 1・自動で止める更新 1。#38) |
+| 同上 | 画像1枚、R2 の画像5万件 | 19 | 20 | 40 | 予算内(#20) |
 | `GET /api/images/[...key]` | 画像キー100件の箱 | 2 | 6 | 40 | 予算内 |
 | `GET /api/inbox/pending-anonymous` | 未読100件 | 1 | 5 | 40 | 予算内 |
 | `DELETE /api/account` | 画像キー100件 | 8 | 12 | 40 | 予算内(R2 の削除は1000件ごとに1回。#20) |
+
+送信の行は、予算テストが通知 bot のセッションをテストごとに消すようにした後の値(#38)。それまでは前のテストのセッションが残り、2件目以降の送信の DM が数えられていなかった(画像1枚・5万件の行が 13 → 18。Discord の読み取りを足して 19)。
 
 #13(PR #16)・#20(PR #30)で、それまでの超過は全て予算内になった。予算を超える経路が新たに見つかったら、テストで「超えていること」を確かめる(`expectKnownOver`)。直す PR が入るとテストが落ちるので、そのとき予算内の確認(`expectWithinBudget`)に切り替え、この表を更新する。
 
@@ -88,6 +92,7 @@ BUDGET_REPORT=/tmp/budget.jsonl npx vitest run tests/server/subrequestBudget.tes
 | 監視の集計(`collectOgHealth`) | 保存済みの OGP 画像の数 / 1000(最大41ページ) | 上限 `MAX_HEALTH_PAGES = 40` の判定が41ページ目を読んだ後なので、実際は41回。保存済みの画像が4万件を超えるまで当たらない。ログイン中のブラウザで開いても合計47(上限50) |
 | 回答ページ・OGP の、DB に行が無い回答の探索(`getAnsweredMessageFromPdsById`) | 回答の数 / 100(最大10ページ、5xx の再試行で最大20回) | 予算内に収まる上限つき |
 | 仮の画像の一覧(`findDegradedOgImages`) | 箱の保存済み画像の数 / 1000(仮の画像が10件見つかったら止める) | 予算内に収まる |
+| 質問の送信の Discord 通知(`discordNotify.ts`) | 比例しない(1回の送信で最大4回: 読み取り・条件付き更新・POST・自動で止める更新) | #38 |
 | 箱の削除の OGP 画像の削除(`deleteR2Prefix`) | 箱の保存済み画像の数 / 1000(list と delete で2回ずつ) | 予算内(画像1000件ごとに2回) |
 
 ## 6. 監視

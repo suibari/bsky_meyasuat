@@ -40,6 +40,8 @@ vi.mock('$lib/server/og.js', async (importOriginal) => {
 import { SubrequestWorld } from './helpers/subrequestWorld.js';
 import { COMMON_BUDGET, ROUTE_BUDGET, SAFETY_MARGIN, SUBREQUEST_LIMIT, expectWithinBudget, runRequest, type RunResult } from './helpers/subrequestBudget.js';
 import { ogLiveKey } from '../../src/lib/server/r2.js';
+import { encryptWebhook } from '../../src/lib/server/discordWebhook.js';
+import { resetBotSessionMemory } from '../../src/lib/server/botSession.js';
 import { load as boxPageLoad } from '../../src/routes/u/[handle]/+page.server.js';
 import { load as messagePageLoad } from '../../src/routes/u/[handle]/m/[messageId]/+page.server.js';
 import { load as dashboardLoad } from '../../src/routes/dashboard/+page.server.js';
@@ -100,6 +102,8 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+	// 通知 bot のセッションは isolate のメモリに残る。前のテストの世界のセッションで refresh しに行かないよう、毎回消す
+	resetBotSessionMemory();
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -333,6 +337,42 @@ describe('API', () => {
 		expect(result.breakdown['route: fetch POST xrpc/chat.bsky.convo.sendMessage']).toBe(1);
 		// R2 の容量の確認は、画像の件数によらず list 1ページ(r2Usage.ts の SCAN_PAGES_PER_REQUEST。#20)
 		expect(result.breakdown['route: r2.list']).toBe(1);
+		expectWithinBudget(result);
+	});
+
+	// Discord 通知(issue #38)の最悪の経路: 設定の読み取り 1 + 送る権利を取る更新 1 + Discord への POST 1 +
+	// Webhook が削除されていた(404)ので自動で止める更新 1 = 4 回。間引き中なら読み取り 1 + 件数の更新 1 の 2 回
+	it('質問の送信(匿名・画像4枚・DM 通知と Discord 通知、Discord が 404 で自動で止める)。R2 に画像 3000 件', async () => {
+		const box = await createBox({ answers: 0 });
+		for (let i = 0; i < 3000; i++) box.world.putR2Object(`messages/2026/01/x${i}.jpg`, 1);
+		const user = box.world.tables.users.find((u) => u.did === box.owner.did)!;
+		const { ciphertext, iv } = await encryptWebhook(box.world.env.SESSION_SECRET, box.owner.did, {
+			id: '123456789012345678',
+			token: 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGhIjKlMnOpQrStUvWxYz0123'
+		});
+		Object.assign(user, {
+			discord_webhook_ciphertext: ciphertext,
+			discord_webhook_iv: iv,
+			discord_webhook_enabled: true,
+			discord_webhook_lang: 'ja',
+			discord_last_notified_at: null,
+			discord_pending_count: 0
+		});
+		box.world.discordRespond = () => new Response(null, { status: 404 });
+		use(box);
+		const fd = new FormData();
+		fd.set('body', '質問です');
+		fd.set('creator_did', box.owner.did);
+		fd.set('turnstile_token', 'token');
+		for (let i = 0; i < 4; i++) fd.append('images', new File([new Uint8Array(8)], `i${i}.jpg`, { type: 'image/jpeg' }));
+		const result = remember('送信 Discord', await runRequest(box.world, { method: 'POST', path: '/api/submit', body: fd, route: submitPost as any }));
+		expect(result.status).toBe(200);
+		expect(result.waitUntilErrors).toEqual([]);
+		expect(result.breakdown['route: fetch POST xrpc/chat.bsky.convo.sendMessage']).toBe(1);
+		expect(result.breakdown['route: fetch POST discord.com']).toBe(1);
+		// 設定の読み取り(GET users)と、送る権利・自動で止める更新(PATCH users)
+		expect(result.breakdown['route: fetch PATCH db/users']).toBe(2);
+		expect(user.discord_webhook_enabled).toBe(false);
 		expectWithinBudget(result);
 	});
 
