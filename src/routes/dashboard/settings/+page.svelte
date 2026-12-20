@@ -3,7 +3,7 @@
 	import { t } from 'svelte-i18n';
 	import { page } from '$app/state';
 	import { enhance } from '$app/forms';
-	import { goto } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
 	import { displayNameOf } from '$lib/displayName';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import type { PageData } from './$types';
@@ -372,6 +372,62 @@
 		notifyForm.requestSubmit();
 	}
 
+	// Discord Webhook 通知(issue #38)。保存済みの URL はサーバーから「設定済みか」とマスクだけが届く
+	type DiscordAction = 'save' | 'test' | 'delete' | 'toggle';
+	let discordUrl = $state('');
+	let discordWorking = $state<DiscordAction | null>(null);
+	let discordNotice = $state('');
+	let discordError = $state('');
+	let discordToggleForm = $state<HTMLFormElement>();
+	let discordEnabled = $state(initialDiscordEnabled());
+
+	function initialDiscordEnabled() {
+		return data.discord.available && data.discord.enabled;
+	}
+
+	function discordErrorText(code: unknown): string {
+		const key = `settings.discord_error.${typeof code === 'string' ? code : 'server'}`;
+		const text = $t(key);
+		return text === key ? $t('settings.discord_error.server') : text;
+	}
+
+	const DISCORD_DONE: Record<DiscordAction, string> = {
+		save: 'settings.discord_saved',
+		test: 'settings.discord_tested',
+		delete: 'settings.discord_deleted',
+		toggle: 'settings.discord_toggled'
+	};
+
+	const handleDiscordSubmit: SubmitFunction = ({ action }) => {
+		const name = action.search.replace(/^\?\//, '');
+		const kind: DiscordAction =
+			name === 'testDiscord' ? 'test' : name === 'deleteDiscord' ? 'delete' : name === 'setDiscordEnabled' ? 'toggle' : 'save';
+		discordWorking = kind;
+		discordNotice = '';
+		discordError = '';
+		return async ({ result, update }) => {
+			if (result.type === 'success') {
+				discordNotice = $t(DISCORD_DONE[kind]);
+				if (kind === 'save' || kind === 'delete') discordUrl = '';
+				// テスト送信は設定を変えないので読み直さない(自動で止めた場合は次に開いたときに出る)
+				if (kind !== 'test') await update({ reset: false });
+			} else if (result.type === 'failure') {
+				discordError = discordErrorText(result.data?.discordError);
+				// 自動で止めた可能性があるので読み直す(失敗の結果では update() は load をやり直さない)
+				if (kind === 'test' && result.data?.discordError === 'webhook_invalid') await invalidateAll();
+			} else {
+				discordError = discordErrorText('server');
+			}
+			discordEnabled = data.discord.available && data.discord.enabled;
+			discordWorking = null;
+		};
+	};
+
+	function onDiscordToggle() {
+		if (discordWorking) return;
+		discordToggleForm?.requestSubmit();
+	}
+
 </script>
 
 <svelte:head>
@@ -510,6 +566,104 @@
 				<p class="mt-3 text-xs text-amber-400 bg-amber-950 rounded-lg px-3 py-2">{followError}</p>
 			{/if}
 		</form>
+
+		<!-- Discord Webhook 通知 -->
+		<div class="border-t border-slate-800 pt-5 mt-5" data-testid="discord-settings">
+			<h3 class="text-sm font-medium text-slate-300">{$t('settings.discord_title')}</h3>
+			<p class="text-xs text-slate-400 mt-0.5">{$t('settings.discord_description')}</p>
+			<div class="mt-3 rounded-lg bg-slate-950/60 border border-slate-800 px-3 py-2.5">
+				<p class="text-xs font-medium text-slate-300">{$t('settings.discord_howto_title')}</p>
+				<p class="text-xs text-slate-400 mt-1">{$t('settings.discord_howto')}</p>
+			</div>
+			<ul class="mt-3 space-y-1 text-xs text-amber-400 list-disc pl-4">
+				<li>{$t('settings.discord_visibility_note')}</li>
+				<li>{$t('settings.discord_secret_note')}</li>
+			</ul>
+			<p class="text-xs text-slate-400 mt-2">{$t('settings.discord_throttle_note')}</p>
+
+			{#if !data.discord.available}
+				<p class="mt-4 text-xs text-amber-400 bg-amber-950 rounded-lg px-3 py-2">{$t('settings.discord_unavailable')}</p>
+			{:else}
+				{#if data.discord.configured}
+					{#if data.discord.mask}
+						<form method="POST" action="?/setDiscordEnabled" bind:this={discordToggleForm} use:enhance={handleDiscordSubmit} class="mt-4">
+							<label class="flex items-center justify-between gap-3 cursor-pointer">
+								<span class="text-sm text-slate-300">{$t('settings.discord_enabled')}</span>
+								<div class="flex items-center gap-2">
+									{#if discordWorking === 'toggle'}<Spinner />{/if}
+									<ToggleSwitch name="discord_enabled" bind:checked={discordEnabled} disabled={!!discordWorking} onchange={onDiscordToggle} />
+								</div>
+							</label>
+						</form>
+						<div class="mt-3">
+							<p class="text-xs text-slate-400">{$t('settings.discord_configured')}</p>
+							<p class="mt-0.5 text-xs font-mono text-slate-300 break-all" data-testid="discord-mask">{data.discord.mask}</p>
+						</div>
+					{:else}
+						<p class="mt-4 text-xs text-amber-400 bg-amber-950 rounded-lg px-3 py-2">{$t('settings.discord_undecryptable')}</p>
+					{/if}
+					{#if data.discord.autoDisabled}
+						<p class="mt-3 text-xs text-amber-400 bg-amber-950 rounded-lg px-3 py-2" data-testid="discord-auto-disabled">{$t('settings.discord_auto_disabled')}</p>
+					{/if}
+				{/if}
+
+				<form method="POST" action="?/saveDiscord" use:enhance={handleDiscordSubmit} class="mt-4">
+					<label for="discord-webhook-url" class="block text-xs text-slate-400 mb-1.5">
+						{data.discord.configured ? $t('settings.discord_url_label_replace') : $t('settings.discord_url_label')}
+					</label>
+					<input
+						id="discord-webhook-url"
+						type="text"
+						name="webhook_url"
+						inputmode="url"
+						autocomplete="off"
+						spellcheck="false"
+						bind:value={discordUrl}
+						placeholder={$t('settings.discord_url_placeholder')}
+						class="w-full px-3 py-2 rounded-lg border border-slate-700 bg-slate-800 text-slate-100 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-primary-500"
+					/>
+					<p class="text-xs text-slate-500 mt-1.5">{$t('settings.discord_test_hint')}</p>
+
+					{#if discordError}
+						<p class="mt-3 text-xs text-amber-400 bg-amber-950 rounded-lg px-3 py-2" role="alert">{discordError}</p>
+					{/if}
+					{#if discordNotice && !discordError}
+						<p class="mt-3 text-xs text-green-400 bg-green-950 rounded-lg px-3 py-2" role="status">{discordNotice}</p>
+					{/if}
+
+					<div class="mt-3 flex flex-wrap gap-2">
+						<button
+							type="submit"
+							disabled={!!discordWorking}
+							class="flex items-center gap-2 text-sm bg-cyan-600 hover:bg-cyan-700 disabled:opacity-60 text-white px-4 py-2 rounded-lg transition-colors"
+						>
+							{#if discordWorking === 'save'}<Spinner />{/if}
+							{$t('settings.discord_save')}
+						</button>
+						<button
+							type="submit"
+							formaction="?/testDiscord"
+							disabled={!!discordWorking}
+							class="flex items-center gap-2 text-sm border border-slate-600 hover:bg-slate-800 disabled:opacity-60 text-slate-200 px-4 py-2 rounded-lg transition-colors"
+						>
+							{#if discordWorking === 'test'}<Spinner />{/if}
+							{$t('settings.discord_test')}
+						</button>
+						{#if data.discord.configured}
+							<button
+								type="submit"
+								formaction="?/deleteDiscord"
+								disabled={!!discordWorking}
+								class="flex items-center gap-2 text-sm border border-red-900/60 hover:bg-red-950/50 disabled:opacity-60 text-red-400 px-4 py-2 rounded-lg transition-colors"
+							>
+								{#if discordWorking === 'delete'}<Spinner />{/if}
+								{$t('settings.discord_delete')}
+							</button>
+						{/if}
+					</div>
+				</form>
+			{/if}
+		</div>
 	</section>
 
 	<!-- 言語 -->

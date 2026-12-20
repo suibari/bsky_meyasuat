@@ -509,6 +509,93 @@ function countStaleRequest(req, url) {
 	staleRequests[kind] = (staleRequests[kind] ?? 0) + 1;
 }
 
+// ---- Discord Webhook 通知(issue #38) ----
+// DISCORD は Discord の列(SQL 適用後)を持つ箱主。読み書きはこのモックのメモリに持つ。
+// DISCORD_NOCOL は SQL 未適用の DB を模す(Discord の列を読み書きすると 42703 / PGRST204)。
+// Discord の Webhook 役(DISCORD_API_ORIGIN をこのモックに向ける)は /api/webhooks/<id>/<token>。
+// id が 404 で始まると 404(Webhook が削除された)を返す。届いた POST は /test/discord で読める
+const DISCORD_SESSION_ID = 'e2e-session-discord';
+const DISCORD_NOCOL_SESSION_ID = 'e2e-session-discord-nocol';
+const DISCORD = { ...USER, did: 'did:plc:e2emeyasuatdiscorduser00', handle: 'e2e-discord.test', display_name: 'E2E Discord' };
+const DISCORD_NOCOL = { ...USER, did: 'did:plc:e2emeyasuatdiscordnocol0', handle: 'e2e-discord-nocol.test', display_name: 'E2E Discord 列なし' };
+const discordInitial = () => ({
+	discord_webhook_ciphertext: null,
+	discord_webhook_iv: null,
+	discord_webhook_enabled: false,
+	discord_webhook_disabled_reason: null,
+	discord_webhook_lang: null,
+	discord_last_notified_at: null,
+	discord_pending_count: 0,
+	discord_test_sent_at: null
+});
+let discordState = discordInitial();
+let discordPosts = [];
+ALL_USERS.push(DISCORD, DISCORD_NOCOL);
+
+function discordMatches(column, filter) {
+	const value = discordState[column];
+	if (filter === 'is.null') return value === null;
+	if (filter === 'not.is.null') return value !== null;
+	if (filter.startsWith('eq.')) return String(value) === filter.slice(3);
+	throw new Error(`mock: unsupported filter ${column}=${filter}`);
+}
+
+function handleDiscord(req, res, table, q) {
+	const did = q.get('did');
+	const touchesDiscordColumns = (q.get('select') ?? '').includes('discord_') || req.method === 'PATCH';
+	if (table === 'users' && did === `eq.${DISCORD_NOCOL.did}` && touchesDiscordColumns) {
+		req.resume();
+		req.on('end', () => req.method === 'PATCH'
+			? json(res, 400, { code: 'PGRST204', message: "Could not find the 'discord_webhook_ciphertext' column of 'users' in the schema cache" })
+			: json(res, 400, { code: '42703', message: 'column users.discord_webhook_ciphertext does not exist' }));
+		return true;
+	}
+	if (table === 'users' && did === `eq.${DISCORD.did}`) {
+		if (req.method === 'GET') {
+			json(res, 200, [{ ...DISCORD, ...discordState }]);
+			return true;
+		}
+		if (req.method === 'PATCH') {
+			let body = '';
+			req.on('data', (chunk) => (body += chunk));
+			req.on('end', () => {
+				const patch = JSON.parse(body);
+				const conditions = [...q.entries()].filter(([k]) => k.startsWith('discord_'));
+				if (!conditions.every(([k, v]) => discordMatches(k, v))) return json(res, 200, []);
+				for (const [k, v] of Object.entries(patch)) if (k in discordState) discordState[k] = v;
+				json(res, 200, [{ did: DISCORD.did }]);
+			});
+			return true;
+		}
+	}
+	if (req.method === 'GET' && table === 'xrpc/com.atproto.repo.getRecord' && (q.get('repo') === DISCORD.did || q.get('repo') === DISCORD_NOCOL.did)
+		&& q.get('collection') === 'com.suibari.meyasuat.config') {
+		json(res, 200, { uri: `at://${q.get('repo')}/com.suibari.meyasuat.config/self`, cid: 'bafye2econfig', value: {} });
+		return true;
+	}
+	if (req.method === 'POST' && table.startsWith('api/webhooks/')) {
+		let body = '';
+		req.on('data', (chunk) => (body += chunk));
+		req.on('end', () => {
+			const [, , id] = table.split('/');
+			discordPosts.push({ id, body: JSON.parse(body) });
+			if (id.startsWith('404')) return json(res, 404, { message: 'Unknown Webhook', code: 10015 });
+			res.writeHead(204);
+			res.end();
+		});
+		return true;
+	}
+	if (table === 'test/discord') {
+		if (req.method === 'POST') {
+			discordState = discordInitial();
+			discordPosts = [];
+		}
+		json(res, 200, { state: discordState, posts: discordPosts });
+		return true;
+	}
+	return false;
+}
+
 function json(res, status, body, headers = {}) {
 	res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
 	res.end(JSON.stringify(body));
@@ -528,6 +615,7 @@ const handler = (req, res) => {
 		return json(res, 200, deepCounts);
 	}
 	if (table === 'test/handle-sync-requests') return json(res, 200, staleRequests);
+	if (handleDiscord(req, res, table, q)) return;
 	countStaleRequest(req, url);
 	// 古いセッションのユーザーのハンドル同期(PLC・resolveHandle・users PATCH)だけを数える(issue #22)。
 	// 下の DID ドキュメント・resolveHandle の汎用の応答より先に答える。
@@ -585,6 +673,8 @@ const handler = (req, res) => {
 			[PAGED_SESSION_ID]: PAGED.did,
 			[DEEP_SESSION_ID]: DEEP.did,
 			[SPACE_SESSION_ID]: SPACE.did,
+			[DISCORD_SESSION_ID]: DISCORD.did,
+			[DISCORD_NOCOL_SESSION_ID]: DISCORD_NOCOL.did,
 			[STALE_SESSION_ID]: staleUser().did,
 			...Object.fromEntries(Object.entries(NAMELESS).map(([key, u]) => [`e2e-session-name-${key}`, u.did]))
 		}[sessionId] ?? null;

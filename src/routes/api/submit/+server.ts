@@ -5,6 +5,7 @@ import { uploadToR2, messageImageKey } from '$lib/server/r2.js';
 import { loadUsage, saveUsage } from '$lib/server/r2Usage.js';
 import { isTurnstileEnabled, verifyTurnstile } from '$lib/server/turnstile.js';
 import { notifyCreator } from '$lib/server/bot.js';
+import { notifyDiscord } from '$lib/server/discordNotify.js';
 import { checkModeration } from '$lib/server/moderation.js';
 import { makeQuestionClaimToken } from '$lib/server/session.js';
 
@@ -86,6 +87,8 @@ async function handleSpaceSubmit(opts: {
 	if (creator.notifyEnabled && ctx) {
 		ctx.waitUntil(notifyCreator(env, messageId, creator.did, creator.handle, creator.boxName, null));
 	}
+	// Discord は DM と別の設定(DB)。DM の成否と関係なく並行して送る(issue #38)
+	if (ctx) ctx.waitUntil(notifyDiscord(env, creator, messageId));
 	return json({ ok: true, messageId });
 }
 
@@ -193,6 +196,9 @@ export const POST: RequestHandler = async ({ request, platform, url, locals }) =
 			notifyCreator(env, message.id, creator.did, creator.handle, creator.boxName, null)
 		);
 	}
+	// Discord Webhook 通知。DM と別の設定(DB)で、DM の成否と関係なく並行して送る。
+	// 失敗しても送信は成功のまま(notifyDiscord は例外を投げない。issue #38)
+	if (ctx) ctx.waitUntil(notifyDiscord(env, creator, message.id));
 
 	// 記名送信者には、自分のPDSに書いた質問レコードをこのメッセージへ紐付けるためのトークンを渡す
 	const claimToken = senderDid ? await makeQuestionClaimToken(message.id, senderDid, env.SESSION_SECRET) : null;

@@ -585,3 +585,105 @@ export async function purgeRateLimitLog(env: Env, olderThanMs: number): Promise<
 	);
 	if (!res.ok) console.warn('[rate-limit] purge failed', { status: res.status });
 }
+
+// =============================================================================
+// Discord Webhook 通知(issue #38)
+//
+// Webhook URL は秘密なので、公開の config レコードではなく users の列に暗号化して持つ
+// (scripts/add-discord-webhook-fields.sql)。User 型には載せず、ここで明示的に読む。
+// 画面へは discordNotify.ts が「設定済みか」とマスクだけを渡す。
+// SQL を当てる前の DB では列が無く、読み書きは PostgrestError(42703 / PGRST204)になる。
+// =============================================================================
+
+export type DiscordSettings = {
+	ciphertext: string | null;
+	iv: string | null;
+	enabled: boolean;
+	// 自動で無効にした理由('webhook_invalid')。利用者が有効に戻すと消す
+	disabledReason: string | null;
+	lang: 'ja' | 'en' | null;
+	lastNotifiedAt: string | null;
+	pendingCount: number;
+	testSentAt: string | null;
+};
+
+// users の Discord 関連の列。書き込みはこの名前で渡す
+export type DiscordColumns = {
+	discord_webhook_ciphertext: string | null;
+	discord_webhook_iv: string | null;
+	discord_webhook_enabled: boolean;
+	discord_webhook_disabled_reason: string | null;
+	discord_webhook_lang: 'ja' | 'en' | null;
+	discord_last_notified_at: string | null;
+	discord_pending_count: number;
+	discord_test_sent_at: string | null;
+};
+
+const DISCORD_SELECT = [
+	'discord_webhook_ciphertext',
+	'discord_webhook_iv',
+	'discord_webhook_enabled',
+	'discord_webhook_disabled_reason',
+	'discord_webhook_lang',
+	'discord_last_notified_at',
+	'discord_pending_count',
+	'discord_test_sent_at'
+].join(',');
+
+function toDiscordSettings(row: Record<string, unknown>): DiscordSettings {
+	const str = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
+	const count = Number(row.discord_pending_count);
+	return {
+		ciphertext: str(row.discord_webhook_ciphertext),
+		iv: str(row.discord_webhook_iv),
+		enabled: row.discord_webhook_enabled === true,
+		disabledReason: str(row.discord_webhook_disabled_reason),
+		lang: row.discord_webhook_lang === 'en' ? 'en' : row.discord_webhook_lang === 'ja' ? 'ja' : null,
+		lastNotifiedAt: str(row.discord_last_notified_at),
+		pendingCount: Number.isFinite(count) && count > 0 ? count : 0,
+		testSentAt: str(row.discord_test_sent_at)
+	};
+}
+
+// 列がまだ無い(SQL 未適用)ときの PostgREST のエラー
+export function isMissingColumnError(e: unknown): boolean {
+	return e instanceof PostgrestError && (e.code === '42703' || e.code === 'PGRST204');
+}
+
+// 箱主の Discord 設定。行が無ければ null。DB が 2xx 以外なら PostgrestError
+export async function getDiscordSettings(env: Env, did: string): Promise<DiscordSettings | null> {
+	const res = await fetch(
+		`${env.POSTGREST_URL}/users?did=eq.${encodeURIComponent(did)}&select=${DISCORD_SELECT}&limit=1`,
+		{ headers: headers(env) }
+	);
+	const rows = await readRows(res, 'getDiscordSettings');
+	return rows[0] ? toDiscordSettings(rows[0]) : null;
+}
+
+/**
+ * Discord の列を書き換え、条件に合って書き換えた行の数(0 か 1)を返す。
+ * conditions は PostgREST のフィルタ(例: { discord_last_notified_at: 'is.null' })。
+ * 同時に届いた送信の片方だけが通知を送るよう、読んだ値を条件にして更新する(楽観的な排他)。
+ */
+export async function updateDiscordSettings(
+	env: Env,
+	did: string,
+	patch: Partial<DiscordColumns>,
+	conditions: Record<string, string> = {}
+): Promise<number> {
+	const params = new URLSearchParams({ did: `eq.${did}` });
+	for (const [column, filter] of Object.entries(conditions)) params.append(column, filter);
+	params.set('select', 'did');
+	const res = await fetch(`${env.POSTGREST_URL}/users?${params.toString()}`, {
+		method: 'PATCH',
+		headers: { ...headers(env), Prefer: 'return=representation' },
+		body: JSON.stringify(patch)
+	});
+	const rows = await readRows(res, 'updateDiscordSettings');
+	return rows.length;
+}
+
+// 読んだ時刻の値を、条件付き更新のフィルタにする
+export function eqOrNull(value: string | null): string {
+	return value === null ? 'is.null' : `eq.${value}`;
+}
