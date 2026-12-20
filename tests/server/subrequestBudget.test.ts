@@ -6,9 +6,10 @@
 // 数え方と予算は helpers/subrequestBudget.ts、上限の一覧は docs/limits.md。
 //
 // 【既知の超過(expectKnownOver)】
-// 今の main で予算を超えている経路は、超えていること自体を確かめる(表示の中身も見る)。
-// 直す PR(#13 なら PR #16、#20)でこのテストが落ちるので、そのとき予算内の確認(expectWithinBudget)に切り替える。
+// 予算を超えている経路が見つかったら、超えていること自体を確かめる(表示の中身も見る)。
+// 直す PR でこのテストが落ちるので、そのとき予算内の確認(expectWithinBudget)に切り替える。
 // 黙って超過が増えたり、直ったことに気づかずに放置したりしないようにするため。
+// #13(PR #16)・#20(PR #30)で、それまでの既知の超過は全て予算内になった(今は使っていない)。
 // =============================================================================
 
 import { appendFileSync } from 'node:fs';
@@ -156,13 +157,13 @@ describe('共通の分(adapter の Cache 照会・hooks・ハンドル同期)', 
 // ---- 公開ページ --------------------------------------------------------------
 describe('箱のページ /u/[handle]', () => {
 	for (const answers of [100, 1000]) {
-		it(`回答 ${answers} 件・記名 20 件(未ログイン): 既知の超過 #13`, async () => {
+		it(`回答 ${answers} 件・記名 20 件(未ログイン)。#13 で表示件数で頭打ち`, async () => {
 			const box = await createBox({ answers, named: 20 });
 			use(box);
 			const result = remember(`箱のページ 回答${answers}`, await boxPage(box, null));
 			expect(result.status).toBe(200);
 			expect((result.data as { answeredQA: unknown[] }).answeredQA).toHaveLength(10);
-			expectKnownOver(result, '#13');
+			expectWithinBudget(result);
 		});
 	}
 
@@ -176,7 +177,7 @@ describe('箱のページ /u/[handle]', () => {
 });
 
 describe('回答ページ /u/[handle]/m/[messageId]', () => {
-	it('回答 100 件・記名 20 件の箱の、記名の回答(ログイン中): 既知の超過 #13', async () => {
+	it('回答 100 件・記名 20 件の箱の、記名の回答(ログイン中)', async () => {
 		const box = await createBox({ answers: 100, named: 20 });
 		use(box);
 		const id = box.answeredIds[0];
@@ -189,36 +190,35 @@ describe('回答ページ /u/[handle]/m/[messageId]', () => {
 		expect(result.status).toBe(200);
 		expect((result.data as { message: { answer: string } }).message.answer).toBe('回答99');
 		expect((result.data as { relatedQA: unknown[] }).relatedQA).toHaveLength(10);
-		expectKnownOver(result, '#13');
+		expectWithinBudget(result);
 	});
 });
 
 // ---- ダッシュボード ----------------------------------------------------------
 describe('ダッシュボード', () => {
-	it('回答済みタブ(回答 100 件・記名 20 件): 既知の超過 #13', async () => {
+	it('回答済みタブ(回答 100 件・記名 20 件)', async () => {
 		const box = await createBox({ answers: 100, named: 20 });
 		use(box);
 		const result = remember('ダッシュボード 回答済み', await dashboard(box, 'answered'));
 		expect((result.data as { messages: unknown[] }).messages).toHaveLength(20);
-		expectKnownOver(result, '#13');
+		expectWithinBudget(result);
 	});
 
-	it('未読タブ(未読 100 件・うち記名 100 件): 既知の超過 #13', async () => {
+	it('未読タブ(未読 100 件・うち記名 100 件)。未読の件数は /api/unread-count に分けた(#13)', async () => {
 		const box = await createBox({ answers: 0, unread: 100, unreadNamed: 100 });
 		use(box);
 		const result = remember('ダッシュボード 未読', await dashboard(box, 'unread'));
 		expect((result.data as { messages: unknown[] }).messages).toHaveLength(20);
-		expect((result.data as { unreadCount: number }).unreadCount).toBe(100);
-		expectKnownOver(result, '#13');
+		expectWithinBudget(result);
 	});
 
-	it('送った質問タブ(送った質問 100 件): 既知の超過 #13', async () => {
+	it('送った質問タブ(送った質問 100 件)', async () => {
 		const box = await createBox({ answers: 0 });
 		box.world.addSent(box.owner, box.senders, 100);
 		use(box);
 		const result = remember('ダッシュボード 送った質問', await dashboard(box, 'sent'));
 		expect((result.data as { messages: unknown[] }).messages).toHaveLength(20);
-		expectKnownOver(result, '#13');
+		expectWithinBudget(result);
 	});
 
 	it('未読タブ(匿名 3 件だけ)なら予算内', async () => {
@@ -331,8 +331,8 @@ describe('API', () => {
 		expect(result.waitUntilErrors).toEqual([]);
 		// 通知の DM まで届いている
 		expect(result.breakdown['route: fetch POST xrpc/chat.bsky.convo.sendMessage']).toBe(1);
-		// R2 の容量の確認は、全体の画像数/1000 ページに比例する(docs/limits.md)
-		expect(result.breakdown['route: r2.list']).toBe(3);
+		// R2 の容量の確認は、画像の件数によらず list 1ページ(r2Usage.ts の SCAN_PAGES_PER_REQUEST。#20)
+		expect(result.breakdown['route: r2.list']).toBe(1);
 		expectWithinBudget(result);
 	});
 
@@ -366,8 +366,7 @@ describe('API', () => {
 		expectWithinBudget(result);
 	});
 
-	// 件数は境界(40)から十分に離す。通知などの別の改善で数回減っただけで「解消した」と誤判定しないように
-	it('質問の送信(匿名・画像1枚)。R2 に画像 50,000 件: 既知の超過 #20(容量の確認が全件を list する)', async () => {
+	it('質問の送信(匿名・画像1枚)。R2 に画像 50,000 件でも、容量の確認は list 1ページ(#20)', async () => {
 		const box = await createBox({ answers: 0 });
 		for (let i = 0; i < 50_000; i++) box.world.putR2Object(`messages/2026/01/x${i}.jpg`, 1);
 		use(box);
@@ -378,16 +377,16 @@ describe('API', () => {
 		fd.append('images', new File([new Uint8Array(8)], 'i.jpg', { type: 'image/jpeg' }));
 		const result = remember('送信 R2 50000', await runRequest(box.world, { method: 'POST', path: '/api/submit', body: fd, route: submitPost as any }));
 		expect(result.status).toBe(200);
-		expect(result.breakdown['route: r2.list']).toBe(50);
-		expectKnownOver(result, '#20');
+		expect(result.breakdown['route: r2.list']).toBe(1);
+		expectWithinBudget(result);
 	});
 
-	it('箱の削除(画像キー 100 件): 既知の超過 #20。R2 の削除が画像1枚ごとに1回', async () => {
+	it('箱の削除(画像キー 100 件)。R2 の削除は1000件ごとに1回(#20)', async () => {
 		const box = await createBox({ answers: 10, unread: 25, imageKeys: 100 });
 		use(box);
 		const result = remember('箱の削除', await runRequest(box.world, { method: 'DELETE', path: '/api/account', cookie: box.ownerCookie, route: accountDelete as any }));
 		expect(result.status).toBe(200);
-		expect(result.breakdown['route: r2.delete']).toBeGreaterThanOrEqual(100);
-		expectKnownOver(result, '#20');
+		expect(result.breakdown['route: r2.delete']).toBe(1);
+		expectWithinBudget(result);
 	});
 });
